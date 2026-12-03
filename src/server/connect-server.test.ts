@@ -2157,6 +2157,23 @@ describe("ConnectServer", () => {
       expect(request?.body === undefined ? undefined : JSON.parse(String(request.body))).toEqual(test.body);
     }
 
+    transport.mockResolvedValueOnce(Response.json({ error: "Database not found" }, { status: 404 }));
+    const unusualName = await app.request("/v1/actions/turso.get_database", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ input: { ...target, name: "db.name" } }),
+    });
+    expect(unusualName.status).toBe(400);
+    expect(String(transport.mock.lastCall?.[0])).toBe(`https://api.turso.tech${dbPath}/db.name`);
+    const callsBeforeInvalidPath = transport.mock.calls.length;
+    const invalidPath = await app.request("/v1/actions/turso.get_database", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ input: { ...target, name: ".." } }),
+    });
+    expect(invalidPath.status).toBe(400);
+    expect(transport).toHaveBeenCalledTimes(callsBeforeInvalidPath);
+
     transport.mockResolvedValueOnce(Response.json({ error: "Scope db:configure required" }, { status: 403 }));
     const denied = await app.request("/v1/actions/turso.set_database_config", {
       method: "POST",
@@ -2432,7 +2449,27 @@ describe("ConnectServer", () => {
     );
     const readOnly = await execute({ sql: "DELETE FROM items" }, "work");
     expect(readOnly.status).toBe(403);
-    await expect(readOnly.json()).resolves.toMatchObject({ errorCode: "authorization_failed" });
+    await expect(readOnly.json()).resolves.toMatchObject({
+      errorCode: "authorization_failed",
+      message: "Turso rejected the SQL statement",
+    });
+    transport.mockResolvedValueOnce(
+      Response.json({
+        results: [{ type: "error", error: { code: "SQLITE_ERROR", message: "Invalid argument encoding" } }],
+      }),
+    );
+    const args = [
+      { type: "integer", value: "9223372036854775808" },
+      { type: "blob", base64: "not base64" },
+    ];
+    const rejected = await execute({ sql: "SELECT ?, ?", args }, "work");
+    expect(rejected.status).toBe(400);
+    await expect(rejected.json()).resolves.toMatchObject({
+      errorCode: "invalid_input",
+      message: "Turso rejected the SQL statement",
+    });
+    const requestBody = JSON.parse(String(transport.mock.lastCall?.[1]?.body));
+    expect(requestBody.requests[0].stmt.args).toEqual(args);
 
     const beforeRedirect = transport.mock.calls.length;
     transport.mockResolvedValueOnce(

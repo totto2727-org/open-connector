@@ -24,7 +24,7 @@ const organizationSlugSchema = s.nonEmptyString("The organization slug used in t
 const groupNameSchema = s.nonEmptyString("The Turso group name.");
 const databaseNameSchema = s.nonEmptyString("The Turso database name.");
 
-const organizationId = s.uuid("The Turso organization UUID from get_organization.");
+const organizationId = s.nonEmptyString("The Turso organization UUID from get_organization.");
 const databaseTarget = { organizationSlug: organizationSlugSchema, name: databaseNameSchema };
 const configuration = {
   sizeLimit: s.nonEmptyString("The size cap, for example 500mb."),
@@ -201,7 +201,7 @@ export const tursoActions: ActionDefinition[] = [
         ...databaseTarget,
         group: s.nonEmptyString("The destination group."),
         source: s.nonEmptyString("The source database name."),
-        timestamp: s.dateTime("The recovery point in the source database's backup window."),
+        timestamp: s.nonEmptyString("The ISO 8601 recovery point in the source database's backup window."),
       },
       ["organizationSlug", "name", "group", "source"],
     ),
@@ -215,7 +215,7 @@ export const tursoActions: ActionDefinition[] = [
     inputSchema: s.actionInput(
       {
         organizationSlug: organizationSlugSchema,
-        parentId: s.uuid("The source database UUID returned as DbId by Turso."),
+        parentId: s.nonEmptyString("The source database UUID returned as DbId by Turso."),
       },
       ["organizationSlug", "parentId"],
     ),
@@ -296,7 +296,7 @@ export const tursoActions: ActionDefinition[] = [
     inputSchema: s.actionInput(
       {
         organizationId,
-        databaseId: s.uuid("The deleted database UUID."),
+        databaseId: s.nonEmptyString("The deleted database UUID."),
         name: databaseNameSchema,
       },
       ["organizationId", "databaseId"],
@@ -326,7 +326,7 @@ export const tursoActions: ActionDefinition[] = [
     inputSchema: s.actionInput(
       {
         organizationId,
-        groupId: s.uuid("The deleted group UUID."),
+        groupId: s.nonEmptyString("The deleted group UUID."),
       },
       ["organizationId", "groupId"],
     ),

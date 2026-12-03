@@ -34,7 +34,6 @@ interface SqlResult {
 }
 
 const decimalInteger = /^-?[0-9]+$/u;
-const base64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?)?$/u;
 
 export function createTursoSqlContext(
   values: Record<string, string>,
@@ -215,10 +214,7 @@ function encodeArgument(value: unknown): SqlValue {
   const record = optionalRecord(value);
   if (record?.type === "integer") {
     const integer = optionalRawString(record.value);
-    if (integer && integer.length <= 20 && decimalInteger.test(integer)) {
-      const parsed = BigInt(integer);
-      if (BigInt.asIntN(64, parsed) === parsed) return { type: "integer", value: parsed.toString() };
-    }
+    if (integer !== undefined) return { type: "integer", value: integer };
   }
   if (record?.type === "float") {
     const float = optionalNumber(record.value);
@@ -226,7 +222,7 @@ function encodeArgument(value: unknown): SqlValue {
   }
   if (record?.type === "blob") {
     const encoded = optionalRawString(record.base64);
-    if (encoded !== undefined && base64.test(encoded)) return { type: "blob", base64: encoded };
+    if (encoded !== undefined) return { type: "blob", base64: encoded };
   }
   throw providerInputError("Each SQL argument must be null, text, a number, a signed 64-bit integer, or a base64 blob");
 }
@@ -236,12 +232,8 @@ function decodeResult(payload: unknown, phase: "execute" | "validate"): SqlResul
   const execute = Array.isArray(envelope.results) ? optionalRecord(envelope.results[0]) : undefined;
   if (execute?.type === "error") {
     const code = optionalRawString(optionalRecord(execute.error)?.code);
-    const suffix = code && /^[A-Z][A-Z0-9_]{0,63}$/u.test(code) ? ` (${code})` : "";
     const unauthorized = code === "AUTH_ERROR" || code === "SQLITE_AUTH" || code?.startsWith("SQLITE_READONLY");
-    throw new ProviderRequestError(
-      unauthorized && phase === "execute" ? 403 : 400,
-      `Turso rejected the SQL statement${suffix}`,
-    );
+    throw new ProviderRequestError(unauthorized && phase === "execute" ? 403 : 400, "Turso rejected the SQL statement");
   }
 
   const response = optionalRecord(execute?.response);

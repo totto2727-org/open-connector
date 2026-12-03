@@ -285,7 +285,9 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
 
 function tursoPathSegment(value: unknown, fieldName: string): string {
   const segment = requiredInputString(value, fieldName);
-  if (!/^[A-Za-z0-9_-]+$/u.test(segment)) throw providerInputError(`${fieldName} is not a valid Turso identifier`);
+  if (segment === "." || segment === ".." || ["/", "\\", "%"].some((separator) => segment.includes(separator))) {
+    throw providerInputError(`${fieldName} must be a single URL path segment`);
+  }
   return encodePathSegment(segment);
 }
 

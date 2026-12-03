@@ -5,7 +5,7 @@ import { defineProviderAction } from "../../core/provider-definition.ts";
 
 const integer = s.object("An exact signed 64-bit SQLite integer.", {
   type: s.literal("integer"),
-  value: s.string({ pattern: "^-?[0-9]+$", description: "The integer as a decimal string." }),
+  value: s.string({ description: "The integer as a decimal string." }),
 });
 const blob = s.object("A SQLite blob.", {
   type: s.literal("blob"),
