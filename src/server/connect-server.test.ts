@@ -45,6 +45,7 @@ import { ProviderLoader } from "../providers/provider-loader.ts";
 import { defineProviderProxy } from "../providers/provider-runtime.ts";
 import { executorModules } from "../providers/registry.generated.ts";
 import { provider as tursoPlatformProvider } from "../providers/turso/definition.ts";
+import { provider as tursoMcpProvider } from "../providers/turso_mcp/definition.ts";
 import { provider as tursoSqlProvider } from "../providers/turso_sql/definition.ts";
 import { actionInputMaxDepth, hashActionRequest, hashIdempotencyKey } from "./actions/action-idempotency.ts";
 import { ActionRunner } from "./actions/action-runner.ts";
@@ -2021,6 +2022,128 @@ describe("ConnectServer", () => {
         },
       ],
     });
+  });
+
+  it("routes individually granted Turso Cloud actions through OAuth to their fixed hosted tools", async () => {
+    const token = "fixture-turso-oauth-token";
+    const toolCalls: { name: string; arguments: Record<string, unknown> }[] = [];
+    const readTool = { name: "read_database", inputSchema: { type: "object", required: ["database", "sql"] } };
+    const writeTool = { name: "write_database", inputSchema: { type: "object" } };
+    const transport = vi.fn<typeof fetch>(async (url, request) => {
+      if (String(url) === "https://api.turso.tech/v1/oauth/token") {
+        const form = new URLSearchParams(String(request?.body));
+        expect(form.get("client_id")).toBe("public-client");
+        expect(form.get("code_verifier")).toBeTruthy();
+        expect(form.has("client_secret")).toBe(false);
+        return Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 });
+      }
+      expect(String(url)).toBe("https://mcp.turso.ai/mcp");
+      expect(new Headers(request?.headers).get("authorization")).toBe(`Bearer ${token}`);
+      expect(request?.redirect).toBe("manual");
+      const { id, method, params } = JSON.parse(String(request?.body));
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (method === "initialize") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: params.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: "Turso Cloud fixture", version: "1.0.0" },
+          },
+        });
+      }
+      if (method === "tools/list") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: params?.cursor ? { tools: [writeTool] } : { tools: [readTool], nextCursor: "next" },
+        });
+      }
+      expect(method).toBe("tools/call");
+      toolCalls.push(params);
+      if (params.arguments.sql === "DELETE FROM items") return new Response(null, { status: 403 });
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [{ type: "text", text: "Done" }],
+          structuredContent: { rows: [{ value: 1 }] },
+        },
+      });
+    });
+    vi.stubGlobal("fetch", transport);
+    const app = createTestServer([tursoMcpProvider], {
+      executableActionIds: tursoMcpProvider.actions.map(({ id }) => id),
+      providerLoader: new ProviderLoader(executorModules),
+      oauthCloseDelaySeconds: 0,
+    }).createApp();
+    const jsonHeaders = { "content-type": "application/json" };
+    const configured = await app.request("/api/oauth/configs/turso_mcp", {
+      method: "PUT",
+      headers: jsonHeaders,
+      body: JSON.stringify({ clientId: "public-client" }),
+    });
+    expect(configured.status).toBe(200);
+    const consent = await app.request("/api/oauth/authorizations", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ service: "turso_mcp", connectionName: "work" }),
+    });
+    expect(consent.status).toBe(200);
+    const authorization = new URL((await consent.json()).authorizationUrl);
+    expect(authorization.origin + authorization.pathname).toBe("https://app.turso.tech/oauth/mcp/authorize");
+    expect(authorization.searchParams.get("resource")).toBe("https://mcp.turso.ai/mcp");
+    expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
+    const callback = await app.request(
+      `/oauth/callback?state=${authorization.searchParams.get("state")}&code=approved`,
+    );
+    expect(callback.status).toBe(200);
+    const connections = await (await app.request("/api/connections")).text();
+    expect(connections).not.toContain(token);
+    const connection = JSON.parse(connections).find((row: { service: string }) => row.service === "turso_mcp");
+    expect(connection.connectionName).toBe("work");
+
+    const created = await app.request("/api/runtime-tokens", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        name: "Turso Cloud read only",
+        allowedActions: ["turso_mcp.list_tools", "turso_mcp.read_database"],
+        blockedActions: [],
+        allowedProxies: [],
+        allowedConnections: [connection.id],
+      }),
+    });
+    expect(created.status).toBe(200);
+    const headers = { ...jsonHeaders, authorization: `Bearer ${(await created.json()).token}` };
+    async function execute(name: string, input: Record<string, unknown>): Promise<Response> {
+      return app.request(`/v1/actions/turso_mcp.${name}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ connectionName: "work", input }),
+      });
+    }
+    const list = await execute("list_tools", {});
+    expect(list.status).toBe(200);
+    await expect(list.json()).resolves.toMatchObject({ data: { tools: [readTool, writeTool] } });
+    const denied = await execute("write_database", { database: "fixture", sql: "UPDATE items SET value = 2" });
+    expect(denied.status).toBe(400);
+    await expect(denied.json()).resolves.toMatchObject({ errorCode: "action_not_allowed" });
+    expect(toolCalls).toEqual([]);
+
+    const input = { database: "fixture", sql: "SELECT 1", name: "write_database" };
+    const read = await execute("read_database", input);
+    expect(read.status).toBe(200);
+    await expect(read.json()).resolves.toMatchObject({
+      data: { result: { structuredContent: { rows: [{ value: 1 }] } } },
+    });
+    expect(toolCalls[0]).toEqual({ name: "read_database", arguments: input });
+
+    const upstreamDenial = await execute("read_database", { database: "fixture", sql: "DELETE FROM items" });
+    expect(upstreamDenial.status).toBe(403);
+    await expect(upstreamDenial.json()).resolves.toMatchObject({ errorCode: "authorization_failed" });
+    expect(toolCalls[1]?.name).toBe("read_database");
   });
 
   it("executes bound Turso statements only on the authorized database connection", async () => {
