@@ -23,7 +23,7 @@ type SqlValue =
   | { type: "blob"; base64: string };
 
 interface SqlResult {
-  columns: string[];
+  columns: (string | null)[];
   rows: SqlValue[][];
   affectedRowCount: number;
   lastInsertRowId: string | null;
@@ -152,7 +152,9 @@ function decodeResult(payload: unknown, phase: "execute" | "validate"): SqlResul
     throw providerResponseError("Turso SQL returned an invalid statement result");
   }
   const columns = result.cols.map((column: unknown) => {
-    const name = optionalRawString(optionalRecord(column)?.name);
+    const rawName = optionalRecord(column)?.name;
+    if (rawName === null) return null;
+    const name = optionalRawString(rawName);
     if (name === undefined) throw providerResponseError("Turso SQL returned an invalid column name");
     return name;
   });

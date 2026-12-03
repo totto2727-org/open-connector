@@ -47,7 +47,7 @@ export const tursoSqlActions: ActionDefinition[] = [
     ),
     outputSchema: s.actionOutput(
       {
-        columns: s.array("Column names in result order, including duplicates.", s.string()),
+        columns: s.array("Column names in result order, including duplicates.", s.nullable(s.string())),
         rows: s.array("Result rows in column order.", s.array("Values in one row.", cell)),
         affectedRowCount: s.integer({ minimum: 0, description: "The affected row count returned by Turso." }),
         lastInsertRowId: s.nullableString("The last inserted row ID reported by Turso, as an exact decimal string."),
