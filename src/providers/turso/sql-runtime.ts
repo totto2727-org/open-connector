@@ -1,3 +1,5 @@
+import type { ProviderActionHandlerSubset, ProviderRuntimeHandler } from "../provider-runtime.ts";
+
 import { optionalNumber, optionalRawString, optionalRecord } from "../../core/cast.ts";
 import {
   ProviderRequestError,
@@ -8,6 +10,7 @@ import {
   requiredResponseRecord,
   runProviderRequest,
 } from "../provider-runtime.ts";
+import { sqliteColumnTypes } from "./sql-actions.ts";
 
 export interface TursoSqlContext {
   url: URL;
@@ -91,6 +94,108 @@ export async function executeTursoSql(
     });
     return decodeResult(payload, phase);
   });
+}
+
+export const tursoSqlHandlers: ProviderActionHandlerSubset<"turso", ProviderRuntimeHandler<TursoSqlContext>> = {
+  execute_sql: executeTursoSql,
+  read_database(input, context) {
+    const table = databaseTable(input.table);
+    const limit = optionalNumber(input.limit) ?? 100;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+      throw providerInputError("limit must be an integer between 1 and 1000");
+    }
+    if (input.where === undefined) {
+      return executeTursoSql({ sql: `SELECT * FROM ${table} LIMIT ?`, args: [limit] }, context);
+    }
+    const match = sqlMatch(table, input.where);
+    return executeTursoSql(
+      { sql: `SELECT * FROM ${table} WHERE ${match.expression} LIMIT ?`, args: [match.value, limit] },
+      context,
+    );
+  },
+  write_database(input, context) {
+    const table = databaseTable(input.table);
+    const change = optionalRecord(input.change);
+    const values = Object.entries(optionalRecord(change?.values) ?? {});
+    if (values.length === 0) throw providerInputError("change.values must contain at least one column");
+    const columns = values.map(([name]) => quoteIdentifier(name, "column name"));
+    const args = values.map(([, value]) => value);
+    switch (change?.operation) {
+      case "insert": {
+        const placeholders = columns.map(() => "?").join(", ");
+        return executeTursoSql(
+          { sql: `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${placeholders})`, args },
+          context,
+        );
+      }
+      case "update": {
+        const match = sqlMatch(table, change.where);
+        const assignments = columns.map((column) => `${column} = ?`).join(", ");
+        return executeTursoSql(
+          { sql: `UPDATE ${table} SET ${assignments} WHERE ${match.expression}`, args: [...args, match.value] },
+          context,
+        );
+      }
+      default:
+        throw providerInputError("change.operation must be insert or update");
+    }
+  },
+  delete_from_database(input, context) {
+    const table = databaseTable(input.table);
+    const match = sqlMatch(table, input.where);
+    return executeTursoSql({ sql: `DELETE FROM ${table} WHERE ${match.expression}`, args: [match.value] }, context);
+  },
+  evolve_schema(input, context) {
+    const table = databaseTable(input.table);
+    const change = optionalRecord(input.change);
+    switch (change?.operation) {
+      case "create_table": {
+        if (!Array.isArray(change.columns) || change.columns.length === 0) {
+          throw providerInputError("change.columns must contain at least one column definition");
+        }
+        const columns = change.columns.map(sqlColumnDefinition).join(", ");
+        return executeTursoSql({ sql: `CREATE TABLE ${table} (${columns})` }, context);
+      }
+      case "add_column":
+        return executeTursoSql(
+          { sql: `ALTER TABLE ${table} ADD COLUMN ${sqlColumnDefinition(change.column)}` },
+          context,
+        );
+      case "drop_table":
+        return executeTursoSql({ sql: `DROP TABLE ${table}` }, context);
+      default:
+        throw providerInputError("change.operation must be create_table, add_column, or drop_table");
+    }
+  },
+};
+
+interface SqlMatch {
+  expression: string;
+  value: unknown;
+}
+
+function sqlMatch(table: string, raw: unknown): SqlMatch {
+  const match = optionalRecord(raw);
+  if (!match || match.value === undefined) throw providerInputError("where must contain a column and value");
+  // Qualify the column so SQLite never falls back to a double-quoted string when the column is missing.
+  return { expression: `${table}.${quoteIdentifier(match.column, "where.column")} IS ?`, value: match.value };
+}
+
+function sqlColumnDefinition(raw: unknown): string {
+  const column = optionalRecord(raw);
+  const type = requiredInputString(column?.type, "column.type");
+  if (!sqliteColumnTypes.includes(type)) throw providerInputError("column.type is unsupported");
+  return `${quoteIdentifier(column?.name, "column.name")} ${type}`;
+}
+
+function databaseTable(name: unknown): string {
+  return `main.${quoteIdentifier(name, "table")}`;
+}
+
+function quoteIdentifier(raw: unknown, label: string): string {
+  const name = optionalRawString(raw);
+  if (!name || name.includes("\0")) throw providerInputError(`${label} must be a nonempty SQLite identifier`);
+  return `"${name.replaceAll('"', '""')}"`;
 }
 
 function encodeArgument(value: unknown): SqlValue {

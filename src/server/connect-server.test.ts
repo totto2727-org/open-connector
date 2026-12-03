@@ -44,9 +44,7 @@ import { provider as monidProvider } from "../providers/monid/definition.ts";
 import { ProviderLoader } from "../providers/provider-loader.ts";
 import { defineProviderProxy } from "../providers/provider-runtime.ts";
 import { executorModules } from "../providers/registry.generated.ts";
-import { provider as tursoPlatformProvider } from "../providers/turso/definition.ts";
-import { provider as tursoMcpProvider } from "../providers/turso_mcp/definition.ts";
-import { provider as tursoSqlProvider } from "../providers/turso_sql/definition.ts";
+import { provider as tursoProvider } from "../providers/turso/definition.ts";
 import { actionInputMaxDepth, hashActionRequest, hashIdempotencyKey } from "./actions/action-idempotency.ts";
 import { ActionRunner } from "./actions/action-runner.ts";
 import { registerStaticRoutes } from "./api/static-routes.ts";
@@ -2024,133 +2022,155 @@ describe("ConnectServer", () => {
     });
   });
 
-  it("routes individually granted Turso Cloud actions through OAuth to their fixed hosted tools", async () => {
-    const token = "fixture-turso-oauth-token";
-    const toolCalls: { name: string; arguments: Record<string, unknown> }[] = [];
-    const readTool = { name: "read_database", inputSchema: { type: "object", required: ["database", "sql"] } };
-    const writeTool = { name: "write_database", inputSchema: { type: "object" } };
-    const transport = vi.fn<typeof fetch>(async (url, request) => {
-      if (String(url) === "https://api.turso.tech/v1/oauth/token") {
-        const form = new URLSearchParams(String(request?.body));
-        expect(form.get("client_id")).toBe("public-client");
-        expect(form.get("code_verifier")).toBeTruthy();
-        expect(form.has("client_secret")).toBe(false);
-        return Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 });
-      }
-      expect(String(url)).toBe("https://mcp.turso.ai/mcp");
-      expect(new Headers(request?.headers).get("authorization")).toBe(`Bearer ${token}`);
-      expect(request?.redirect).toBe("manual");
-      const { id, method, params } = JSON.parse(String(request?.body));
-      if (method === "notifications/initialized") return new Response(null, { status: 202 });
-      if (method === "initialize") {
-        return Response.json({
-          jsonrpc: "2.0",
-          id,
-          result: {
-            protocolVersion: params.protocolVersion,
-            capabilities: { tools: {} },
-            serverInfo: { name: "Turso Cloud fixture", version: "1.0.0" },
-          },
-        });
-      }
-      if (method === "tools/list") {
-        return Response.json({
-          jsonrpc: "2.0",
-          id,
-          result: params?.cursor ? { tools: [writeTool] } : { tools: [readTool], nextCursor: "next" },
-        });
-      }
-      expect(method).toBe("tools/call");
-      toolCalls.push(params);
-      if (params.arguments.sql === "DELETE FROM items") return new Response(null, { status: 403 });
-      return Response.json({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          content: [{ type: "text", text: "Done" }],
-          structuredContent: { rows: [{ value: 1 }] },
-        },
-      });
-    });
-    vi.stubGlobal("fetch", transport);
-    const app = createTestServer([tursoMcpProvider], {
-      executableActionIds: tursoMcpProvider.actions.map(({ id }) => id),
-      providerLoader: new ProviderLoader(executorModules),
-      oauthCloseDelaySeconds: 0,
-    }).createApp();
+  it("routes Turso branch, configuration, analytics and recovery actions to the Platform API", async () => {
     const jsonHeaders = { "content-type": "application/json" };
-    const configured = await app.request("/api/oauth/configs/turso_mcp", {
+    const organizationId = "1a566de9-cf00-438f-8eb8-b703bee8913b";
+    const databaseId = "2a566de9-cf00-438f-8eb8-b703bee8913b";
+    const groupId = "3a566de9-cf00-438f-8eb8-b703bee8913b";
+    const target = { organizationSlug: "acme", name: "copy" };
+    const dbPath = "/v1/organizations/acme/databases";
+    const recovery = `/v3/organizations/${organizationId}`;
+    const cases = [
+      {
+        action: "create_database",
+        input: { ...target, group: "dev", useTursoDb: true },
+        method: "POST",
+        path: dbPath,
+        body: { name: "copy", group: "dev", use_tursodb: true },
+        upstream: { database: { Name: "copy" } },
+        output: { database: { raw: { Name: "copy" } } },
+      },
+      {
+        action: "create_branch",
+        input: { ...target, group: "dev", source: "main", timestamp: "2026-12-01T00:00:00Z" },
+        method: "POST",
+        path: dbPath,
+        body: {
+          name: "copy",
+          group: "dev",
+          seed: { type: "database", name: "main", timestamp: "2026-12-01T00:00:00Z" },
+        },
+        upstream: { database: { Name: "copy" } },
+        output: { database: { raw: { Name: "copy" } } },
+      },
+      {
+        action: "list_branches",
+        input: { organizationSlug: "acme", parentId: databaseId },
+        method: "GET",
+        path: `${dbPath}?parent=${databaseId}`,
+        upstream: { databases: [{ Name: "copy" }] },
+        output: { databases: [{ raw: { Name: "copy" } }] },
+      },
+      {
+        action: "get_database_config",
+        input: target,
+        method: "GET",
+        path: `${dbPath}/copy/configuration`,
+        upstream: { delete_protection: true },
+        output: { configuration: { delete_protection: true } },
+      },
+      {
+        action: "set_database_config",
+        input: { ...target, configuration: { deleteProtection: false, allowedIps: [] } },
+        method: "PATCH",
+        path: `${dbPath}/copy/configuration`,
+        body: { delete_protection: false, allowed_ips: [] },
+        upstream: { delete_protection: false, allowed_ips: [] },
+        output: { configuration: { delete_protection: false, allowed_ips: [] } },
+      },
+      {
+        action: "database_analytics",
+        input: target,
+        method: "GET",
+        path: `${dbPath}/copy/stats`,
+        upstream: { top_queries: [{ query: "SELECT 1", rows_read: 1, rows_written: 0 }] },
+        output: { topQueries: [{ query: "SELECT 1", rows_read: 1, rows_written: 0 }] },
+      },
+      {
+        action: "list_deleted_databases",
+        input: { organizationId, limit: 1, cursor: "prev+=" },
+        method: "GET",
+        path: `${recovery}/databases?limit=1&cursor=prev%2B%3D&deleted=true`,
+        upstream: { databases: [{ DbId: databaseId }], pagination: { next: "next" } },
+        output: { databases: [{ raw: { DbId: databaseId } }], nextCursor: "next" },
+      },
+      {
+        action: "list_deleted_groups",
+        input: { organizationId },
+        method: "GET",
+        path: `${recovery}/deleted-groups`,
+        upstream: { groups: [{ uuid: groupId }], pagination: { next: null } },
+        output: { groups: [{ uuid: groupId }] },
+      },
+      {
+        action: "restore_database",
+        input: { organizationId, databaseId, name: "restored" },
+        method: "POST",
+        path: `${recovery}/databases/${databaseId}/restore`,
+        body: { name: "restored" },
+        upstream: { database: { Name: "restored" } },
+        output: { database: { raw: { Name: "restored" } } },
+      },
+      {
+        action: "restore_group",
+        input: { organizationId, groupId },
+        method: "POST",
+        path: `${recovery}/groups/${groupId}/restore`,
+        upstream: { group: { name: "recovered" }, databases: [], failures: { [databaseId]: "Unavailable" } },
+        output: { group: { name: "recovered" }, databases: [], failures: { [databaseId]: "Unavailable" } },
+      },
+      {
+        action: "set_organization_restore_enabled",
+        input: { organizationSlug: "acme", enabled: false },
+        method: "PATCH",
+        path: "/v1/organizations/acme",
+        body: { restore_enabled: false },
+        upstream: { organization: { restore_enabled: false } },
+        output: { organization: { raw: { restore_enabled: false } } },
+      },
+    ];
+    const transport = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal("fetch", transport);
+    const app = createTestServer([tursoProvider], {
+      executableActionIds: tursoProvider.actions.map(({ id }) => id),
+      providerLoader: new ProviderLoader(executorModules),
+    }).createApp();
+    const platform = await app.request("/api/connections/turso", {
       method: "PUT",
       headers: jsonHeaders,
-      body: JSON.stringify({ clientId: "public-client" }),
+      body: JSON.stringify({ authType: "api_key", values: { apiKey: "platform-token" } }),
     });
-    expect(configured.status).toBe(200);
-    const consent = await app.request("/api/oauth/authorizations", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify({ service: "turso_mcp", connectionName: "work" }),
-    });
-    expect(consent.status).toBe(200);
-    const authorization = new URL((await consent.json()).authorizationUrl);
-    expect(authorization.origin + authorization.pathname).toBe("https://app.turso.tech/oauth/mcp/authorize");
-    expect(authorization.searchParams.get("resource")).toBe("https://mcp.turso.ai/mcp");
-    expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
-    const callback = await app.request(
-      `/oauth/callback?state=${authorization.searchParams.get("state")}&code=approved`,
-    );
-    expect(callback.status).toBe(200);
-    const connections = await (await app.request("/api/connections")).text();
-    expect(connections).not.toContain(token);
-    const connection = JSON.parse(connections).find((row: { service: string }) => row.service === "turso_mcp");
-    expect(connection.connectionName).toBe("work");
-
-    const created = await app.request("/api/runtime-tokens", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify({
-        name: "Turso Cloud read only",
-        allowedActions: ["turso_mcp.list_tools", "turso_mcp.read_database"],
-        blockedActions: [],
-        allowedProxies: [],
-        allowedConnections: [connection.id],
-      }),
-    });
-    expect(created.status).toBe(200);
-    const headers = { ...jsonHeaders, authorization: `Bearer ${(await created.json()).token}` };
-    async function execute(name: string, input: Record<string, unknown>): Promise<Response> {
-      return app.request(`/v1/actions/turso_mcp.${name}`, {
+    expect(platform.status).toBe(200);
+    for (const test of cases) {
+      transport.mockResolvedValueOnce(Response.json(test.upstream));
+      const response = await app.request(`/v1/actions/turso.${test.action}`, {
         method: "POST",
-        headers,
-        body: JSON.stringify({ connectionName: "work", input }),
+        headers: jsonHeaders,
+        body: JSON.stringify({ input: test.input }),
       });
+      expect(response.status, test.action).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ data: test.output });
+      const [url, request] = transport.mock.lastCall ?? [];
+      expect(String(url)).toBe(`https://api.turso.tech${test.path}`);
+      expect(new Headers(request?.headers).get("authorization")).toBe("Bearer platform-token");
+      expect(request?.method).toBe(test.method);
+      expect(request?.body === undefined ? undefined : JSON.parse(String(request.body))).toEqual(test.body);
     }
-    const list = await execute("list_tools", {});
-    expect(list.status).toBe(200);
-    await expect(list.json()).resolves.toMatchObject({ data: { tools: [readTool, writeTool] } });
-    const denied = await execute("write_database", { database: "fixture", sql: "UPDATE items SET value = 2" });
-    expect(denied.status).toBe(400);
-    await expect(denied.json()).resolves.toMatchObject({ errorCode: "action_not_allowed" });
-    expect(toolCalls).toEqual([]);
 
-    const input = { database: "fixture", sql: "SELECT 1", name: "write_database" };
-    const read = await execute("read_database", input);
-    expect(read.status).toBe(200);
-    await expect(read.json()).resolves.toMatchObject({
-      data: { result: { structuredContent: { rows: [{ value: 1 }] } } },
+    transport.mockResolvedValueOnce(Response.json({ error: "Scope db:configure required" }, { status: 403 }));
+    const denied = await app.request("/v1/actions/turso.set_database_config", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ input: { ...target, configuration: { deleteProtection: true } } }),
     });
-    expect(toolCalls[0]).toEqual({ name: "read_database", arguments: input });
-
-    const upstreamDenial = await execute("read_database", { database: "fixture", sql: "DELETE FROM items" });
-    expect(upstreamDenial.status).toBe(403);
-    await expect(upstreamDenial.json()).resolves.toMatchObject({ errorCode: "authorization_failed" });
-    expect(toolCalls[1]?.name).toBe("read_database");
+    expect(denied.status).toBe(403);
+    await expect(denied.json()).resolves.toMatchObject({ errorCode: "authorization_failed" });
   });
 
   it("executes bound Turso statements only on the authorized database connection", async () => {
     using db = new DatabaseSync(":memory:");
     db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)");
     const transport = vi.fn<typeof fetch>(async (url, request) => {
-      expect(request?.redirect).toBe("manual");
       const authorization = new Headers(request?.headers).get("authorization");
       if (String(url) === "https://api.turso.tech/v1/auth/validate") {
         expect(authorization).toBe("Bearer platform-token");
@@ -2161,6 +2181,7 @@ describe("ConnectServer", () => {
         return Response.json({ organizations: [{ slug: "example" }] });
       }
 
+      expect(request?.redirect).toBe("manual");
       const { requests } = JSON.parse(String(request?.body));
       const { sql, args, named_args: namedArgs } = requests[0].stmt;
       expect(requests[1]).toEqual({ type: "close" });
@@ -2186,8 +2207,7 @@ describe("ConnectServer", () => {
           const write = statement.run(BigInt(args[0].value), args[1].value);
           result.affected_row_count = Number(write.changes);
           result.last_insert_rowid = String(write.lastInsertRowid);
-        } else {
-          expect(sql).toBe("SELECT id, label FROM items WHERE id = :id");
+        } else if (sql === "SELECT id, label FROM items WHERE id = :id") {
           expect(namedArgs).toEqual([{ name: "id", value: { type: "integer", value: "9007199254740993" } }]);
           const statement = db.prepare(sql);
           statement.setReadBigInts(true);
@@ -2199,6 +2219,27 @@ describe("ConnectServer", () => {
               { type: "text", value: row?.label },
             ],
           ];
+        } else {
+          const statement = db.prepare(sql);
+          statement.setReadBigInts(true);
+          const parameters = (args ?? []).map((cell: { type: string; value: string }) =>
+            cell.type === "integer" ? BigInt(cell.value) : cell.value,
+          );
+          result.cols = statement.columns();
+          if (result.cols.length) {
+            result.rows = statement.all(...parameters).map((row) =>
+              result.cols.map(({ name }) => {
+                const value = row[name];
+                if (typeof value === "bigint") return { type: "integer", value: String(value) };
+                if (value === null) return { type: "null" };
+                return { type: "text", value };
+              }),
+            );
+          } else {
+            const write = statement.run(...parameters);
+            result.affected_row_count = Number(write.changes);
+            result.last_insert_rowid = String(write.lastInsertRowid);
+          }
         }
       }
       return Response.json({
@@ -2210,8 +2251,8 @@ describe("ConnectServer", () => {
     });
     vi.stubGlobal("fetch", transport);
 
-    const app = createTestServer([tursoSqlProvider, tursoPlatformProvider], {
-      executableActionIds: ["turso_sql.execute_sql", "turso.list_organizations"],
+    const app = createTestServer([tursoProvider], {
+      executableActionIds: tursoProvider.actions.map(({ id }) => id),
       providerLoader: new ProviderLoader(executorModules),
     }).createApp();
     const jsonHeaders = { "content-type": "application/json" };
@@ -2220,7 +2261,7 @@ describe("ConnectServer", () => {
       hostname: string,
       databaseToken: string,
     ): Promise<Response> {
-      return app.request("/api/connections/turso_sql", {
+      return app.request("/api/connections/turso", {
         method: "PUT",
         headers: jsonHeaders,
         body: JSON.stringify({ authType: "custom_credential", connectionName, values: { hostname, databaseToken } }),
@@ -2229,7 +2270,7 @@ describe("ConnectServer", () => {
     const invalid = await configureDatabase("invalid", "work-test.turso.io@evil.example", "invalid-db-token");
     expect(invalid.status).toBe(400);
     expect(transport).not.toHaveBeenCalled();
-    const fallback = await configureDatabase("default", "default-test.turso.io", "default-db-token");
+    const fallback = await configureDatabase("other", "other-test.turso.io", "other-db-token");
     expect(fallback.status, await fallback.text()).toBe(200);
     const work = await configureDatabase("work", "work-test.turso.io", "work-db-token");
     expect(work.status).toBe(200);
@@ -2247,24 +2288,45 @@ describe("ConnectServer", () => {
       headers: jsonHeaders,
       body: JSON.stringify({
         name: "Work database only",
-        allowedActions: ["turso_sql.execute_sql", "turso.list_organizations"],
+        allowedActions: [
+          "turso.execute_sql",
+          "turso.list_organizations",
+          "turso.read_database",
+          "turso.write_database",
+          "turso.delete_from_database",
+          "turso.evolve_schema",
+        ],
         blockedActions: [],
-        allowedProxies: [],
+        allowedProxies: ["turso"],
         allowedConnections: [JSON.parse(connection).id, (await platform.json()).id],
       }),
     });
     expect(created.status).toBe(200);
     const headers = { ...jsonHeaders, authorization: `Bearer ${(await created.json()).token}` };
     async function execute(input: Record<string, unknown>, connectionName: string): Promise<Response> {
-      return app.request("/v1/actions/turso_sql.execute_sql", {
+      return app.request("/v1/actions/turso.execute_sql", {
         method: "POST",
         headers,
         body: JSON.stringify({ connectionName, input }),
       });
     }
-    const denied = await execute({ sql: "SELECT 1" }, "default");
+    const denied = await execute({ sql: "SELECT 1" }, "other");
     expect(denied.status).toBe(403);
     await expect(denied.json()).resolves.toMatchObject({ errorCode: "connection_not_allowed" });
+    const wrongSqlCredential = await execute({ sql: "SELECT 1" }, "default");
+    expect(wrongSqlCredential.status).toBe(403);
+    const wrongPlatformCredential = await app.request("/v1/actions/turso.list_organizations", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ connectionName: "work", input: {} }),
+    });
+    expect(wrongPlatformCredential.status).toBe(403);
+    const wrongProxyCredential = await app.request("/v1/proxy/turso", {
+      method: "POST",
+      headers: { ...headers, "x-oo-connector-alias": "work" },
+      body: JSON.stringify({ endpoint: "/v1/organizations", method: "GET" }),
+    });
+    expect(wrongProxyCredential.status).toBe(403);
     const override = await execute({ sql: "SELECT 1", hostname: "evil.example" }, "work");
     expect(override.status).toBe(400);
     expect(transport).toHaveBeenCalledTimes(3);
@@ -2279,6 +2341,73 @@ describe("ConnectServer", () => {
     await expect(read.json()).resolves.toMatchObject({
       data: { columns: ["id", "label"], rows: [[id, { type: "text", value: label }]], affectedRowCount: 0 },
     });
+    async function structured(
+      action: string,
+      input: Record<string, unknown>,
+      requestHeaders = headers,
+    ): Promise<Response> {
+      return app.request(`/v1/actions/turso.${action}`, {
+        method: "POST",
+        headers: requestHeaders,
+        body: JSON.stringify({ connectionName: "work", input }),
+      });
+    }
+    const table = 'weird"table';
+    const schema = await structured("evolve_schema", {
+      table,
+      change: { operation: "create_table", columns: [{ name: "id", type: "INTEGER" }] },
+    });
+    expect(schema.status).toBe(200);
+    const add = await structured("evolve_schema", {
+      table,
+      change: { operation: "add_column", column: { name: "label", type: "TEXT" } },
+    });
+    expect(add.status).toBe(200);
+    const insert = await structured("write_database", {
+      table,
+      change: { operation: "insert", values: { id, label } },
+    });
+    expect(insert.status).toBe(200);
+    await expect(insert.json()).resolves.toMatchObject({ data: { affectedRowCount: 1 } });
+    const readToken = await app.request("/api/runtime-tokens", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        name: "Read tables only",
+        allowedActions: ["turso.read_database"],
+        blockedActions: [],
+        allowedProxies: [],
+        allowedConnections: [JSON.parse(connection).id],
+      }),
+    });
+    expect(readToken.status).toBe(200);
+    const readHeaders = { ...jsonHeaders, authorization: `Bearer ${(await readToken.json()).token}` };
+    const callsBeforeDenied = transport.mock.calls.length;
+    const forbidden = await structured(
+      "delete_from_database",
+      { table, where: { column: "id", value: id } },
+      readHeaders,
+    );
+    expect(forbidden.status).toBe(400);
+    await expect(forbidden.json()).resolves.toMatchObject({ errorCode: "action_not_allowed" });
+    const injected = await structured("read_database", { table, sql: "DROP TABLE items" }, readHeaders);
+    expect(injected.status).toBe(400);
+    expect(transport).toHaveBeenCalledTimes(callsBeforeDenied);
+    const selected = await structured("read_database", { table, where: { column: "id", value: id } }, readHeaders);
+    expect(selected.status).toBe(200);
+    await expect(selected.json()).resolves.toMatchObject({ data: { rows: [[id, { type: "text", value: label }]] } });
+    const updated = await structured("write_database", {
+      table,
+      change: { operation: "update", values: { label: "updated" }, where: { column: "id", value: id } },
+    });
+    expect(updated.status).toBe(200);
+    await expect(updated.json()).resolves.toMatchObject({ data: { affectedRowCount: 1 } });
+    const deleted = await structured("delete_from_database", { table, where: { column: "id", value: id } });
+    expect(deleted.status).toBe(200);
+    await expect(deleted.json()).resolves.toMatchObject({ data: { affectedRowCount: 1 } });
+    const dropped = await structured("evolve_schema", { table, change: { operation: "drop_table" } });
+    expect(dropped.status).toBe(200);
+
     transport.mockResolvedValueOnce(
       Response.json({
         results: [

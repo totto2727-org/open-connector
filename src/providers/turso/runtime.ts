@@ -1,20 +1,25 @@
 import type { CredentialValidationResult } from "../../core/types.ts";
-import type { ProviderActionHandlers } from "../provider-runtime.ts";
+import type { ProviderActionHandlerSubset } from "../provider-runtime.ts";
 import type { ApiKeyProviderContext } from "../provider-runtime.ts";
 
-import { compactObject, optionalNumber, optionalRecord, optionalString } from "../../core/cast.ts";
+import { compactObject, optionalBoolean, optionalNumber, optionalRecord, optionalString } from "../../core/cast.ts";
+import { encodePathSegment } from "../../core/request.ts";
 import {
   createProviderTimeout,
   isAbortLikeError,
   ProviderRequestError,
+  providerInputError,
+  providerResponseError,
   providerUserAgent,
   requiredInputString,
+  requiredResponseRecord,
+  setSearchParams,
 } from "../provider-runtime.ts";
 
 export const tursoApiBaseUrl: string = "https://api.turso.tech";
 
 type TursoPhase = "validate" | "execute";
-type TursoMethod = "GET" | "POST" | "DELETE";
+type TursoMethod = "GET" | "POST" | "DELETE" | "PATCH";
 type TursoActionHandler = (input: Record<string, unknown>, context: ApiKeyProviderContext) => Promise<unknown>;
 
 interface TursoRequestInput {
@@ -22,9 +27,10 @@ interface TursoRequestInput {
   method: TursoMethod;
   phase: TursoPhase;
   body?: Record<string, unknown>;
+  query?: Record<string, string | undefined>;
 }
 
-export const tursoActionHandlers: ProviderActionHandlers<"turso", TursoActionHandler> = {
+export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActionHandler> = {
   async list_organizations(_input, context) {
     const payload = await requestTursoJson({ path: "/v1/organizations", method: "GET", phase: "execute" }, context);
     return { organizations: extractResourceList(payload, ["organizations"]) };
@@ -84,40 +90,31 @@ export const tursoActionHandlers: ProviderActionHandlers<"turso", TursoActionHan
     return { group: extractSingleResource(payload, ["group"]) };
   },
   async list_databases(input, context) {
-    const organizationSlug = requiredInputString(input.organizationSlug, "organizationSlug");
     const payload = await requestTursoJson(
       {
-        path: `/v1/organizations/${encodeURIComponent(organizationSlug)}/databases`,
+        path: databaseCollectionPath(input),
         method: "GET",
         phase: "execute",
+        query: { group: optionalString(input.group) },
       },
       context,
     );
     return { databases: extractResourceList(payload, ["databases"]) };
   },
   async get_database(input, context) {
-    const organizationSlug = requiredInputString(input.organizationSlug, "organizationSlug");
-    const databaseName = requiredInputString(input.name, "name");
-    const payload = await requestTursoJson(
-      {
-        path: `/v1/organizations/${encodeURIComponent(organizationSlug)}/databases/${encodeURIComponent(databaseName)}`,
-        method: "GET",
-        phase: "execute",
-      },
-      context,
-    );
+    const payload = await requestTursoJson({ path: databasePath(input), method: "GET", phase: "execute" }, context);
     return { database: extractSingleResource(payload, ["database"]) };
   },
   async create_database(input, context) {
-    const organizationSlug = requiredInputString(input.organizationSlug, "organizationSlug");
     const payload = await requestTursoJson(
       {
-        path: `/v1/organizations/${encodeURIComponent(organizationSlug)}/databases`,
+        path: databaseCollectionPath(input),
         method: "POST",
         phase: "execute",
         body: {
           name: requiredInputString(input.name, "name"),
           group: requiredInputString(input.group, "group"),
+          use_tursodb: optionalBoolean(input.useTursoDb),
         },
       },
       context,
@@ -125,19 +122,193 @@ export const tursoActionHandlers: ProviderActionHandlers<"turso", TursoActionHan
     return { database: extractSingleResource(payload, ["database"]) };
   },
   async delete_database(input, context) {
-    const organizationSlug = requiredInputString(input.organizationSlug, "organizationSlug");
-    const databaseName = requiredInputString(input.name, "name");
-    await requestTursoJson(
+    await requestTursoJson({ path: databasePath(input), method: "DELETE", phase: "execute" }, context);
+    return { deleted: true };
+  },
+  async create_branch(input, context) {
+    const payload = await requestTursoJson(
       {
-        path: `/v1/organizations/${encodeURIComponent(organizationSlug)}/databases/${encodeURIComponent(databaseName)}`,
-        method: "DELETE",
+        path: databaseCollectionPath(input),
+        method: "POST",
+        phase: "execute",
+        body: {
+          name: requiredInputString(input.name, "name"),
+          group: requiredInputString(input.group, "group"),
+          seed: {
+            type: "database",
+            name: requiredInputString(input.source, "source"),
+            timestamp: optionalString(input.timestamp),
+          },
+        },
+      },
+      context,
+    );
+    return { database: extractSingleResource(payload, ["database"]) };
+  },
+  async list_branches(input, context) {
+    const payload = await requestTursoJson(
+      {
+        path: databaseCollectionPath(input),
+        method: "GET",
+        phase: "execute",
+        query: { parent: requiredInputString(input.parentId, "parentId") },
+      },
+      context,
+    );
+    return { databases: extractResourceList(payload, ["databases"]) };
+  },
+  async get_database_config(input, context) {
+    const payload = await requestTursoJson(
+      {
+        path: `${databasePath(input)}/configuration`,
+        method: "GET",
         phase: "execute",
       },
       context,
     );
-    return { deleted: true };
+    return { configuration: requiredResponseRecord(payload, "Turso database configuration") };
+  },
+  async set_database_config(input, context) {
+    const config = optionalRecord(input.configuration);
+    const body = compactObject({
+      size_limit: config?.sizeLimit,
+      delete_protection: config?.deleteProtection,
+      block_reads: config?.blockReads,
+      block_writes: config?.blockWrites,
+      allowed_ips: config?.allowedIps,
+      allowed_aws_vpc_ids: config?.allowedAwsVpcIds,
+    });
+    if (!Object.keys(body).length) throw providerInputError("Specify at least one database setting to update");
+    const payload = await requestTursoJson(
+      {
+        path: `${databasePath(input)}/configuration`,
+        method: "PATCH",
+        phase: "execute",
+        body,
+      },
+      context,
+    );
+    return { configuration: requiredResponseRecord(payload, "Turso database configuration") };
+  },
+  async database_analytics(input, context) {
+    const payload = await requestTursoJson(
+      {
+        path: `${databasePath(input)}/stats`,
+        method: "GET",
+        phase: "execute",
+      },
+      context,
+    );
+    const result = requiredResponseRecord(payload, "Turso database statistics");
+    if (result.top_queries === null) return { topQueries: [] };
+    if (!Array.isArray(result.top_queries))
+      throw providerResponseError("Turso database statistics are missing top queries");
+    return { topQueries: result.top_queries };
+  },
+  async list_deleted_databases(input, context) {
+    const payload = await requestTursoJson(
+      {
+        path: `${recoveryPath(input)}/databases`,
+        method: "GET",
+        phase: "execute",
+        query: { ...recoveryPagination(input), deleted: "true", search: optionalString(input.search) },
+      },
+      context,
+    );
+    return compactObject({
+      databases: extractResourceList(payload, ["databases"]),
+      nextCursor: nextRecoveryCursor(payload),
+    });
+  },
+  async restore_database(input, context) {
+    const databaseId = tursoPathSegment(input.databaseId, "databaseId");
+    const name = optionalString(input.name);
+    const payload = await requestTursoJson(
+      {
+        path: `${recoveryPath(input)}/databases/${databaseId}/restore`,
+        method: "POST",
+        phase: "execute",
+        body: name === undefined ? undefined : { name },
+      },
+      context,
+    );
+    return { database: extractSingleResource(payload, ["database"]) };
+  },
+  async list_deleted_groups(input, context) {
+    const payload = await requestTursoJson(
+      {
+        path: `${recoveryPath(input)}/deleted-groups`,
+        method: "GET",
+        phase: "execute",
+        query: recoveryPagination(input),
+      },
+      context,
+    );
+    return compactObject({
+      groups: extractResourceList(payload, ["groups"]),
+      nextCursor: nextRecoveryCursor(payload),
+    });
+  },
+  async restore_group(input, context) {
+    const groupId = tursoPathSegment(input.groupId, "groupId");
+    const payload = await requestTursoJson(
+      {
+        path: `${recoveryPath(input)}/groups/${groupId}/restore`,
+        method: "POST",
+        phase: "execute",
+      },
+      context,
+    );
+    const result = requiredResponseRecord(payload, "Turso group restore result");
+    return {
+      group: extractSingleResource(result, ["group"]),
+      databases: extractResourceList(result.databases ?? [], ["databases"]),
+      failures: optionalRecord(result.failures) ?? {},
+    };
+  },
+  async set_organization_restore_enabled(input, context) {
+    const organizationSlug = tursoPathSegment(input.organizationSlug, "organizationSlug");
+    const enabled = optionalBoolean(input.enabled);
+    if (enabled === undefined) throw providerInputError("enabled must be a boolean");
+    const payload = await requestTursoJson(
+      {
+        path: `/v1/organizations/${organizationSlug}`,
+        method: "PATCH",
+        phase: "execute",
+        body: { restore_enabled: enabled },
+      },
+      context,
+    );
+    return { organization: extractSingleResource(payload, ["organization"]) };
   },
 };
+
+function tursoPathSegment(value: unknown, fieldName: string): string {
+  const segment = requiredInputString(value, fieldName);
+  if (!/^[A-Za-z0-9_-]+$/u.test(segment)) throw providerInputError(`${fieldName} is not a valid Turso identifier`);
+  return encodePathSegment(segment);
+}
+
+function databaseCollectionPath(input: Record<string, unknown>): string {
+  return `/v1/organizations/${tursoPathSegment(input.organizationSlug, "organizationSlug")}/databases`;
+}
+
+function databasePath(input: Record<string, unknown>): string {
+  return `${databaseCollectionPath(input)}/${tursoPathSegment(input.name, "name")}`;
+}
+
+function recoveryPath(input: Record<string, unknown>): string {
+  return `/v3/organizations/${tursoPathSegment(input.organizationId, "organizationId")}`;
+}
+
+function recoveryPagination(input: Record<string, unknown>): Record<string, string | undefined> {
+  const limit = optionalNumber(input.limit);
+  return { limit: limit === undefined ? undefined : String(limit), cursor: optionalString(input.cursor) };
+}
+
+function nextRecoveryCursor(payload: unknown): string | undefined {
+  return optionalString(optionalRecord(optionalRecord(payload)?.pagination)?.next);
+}
 
 export async function validateTursoCredential(
   apiKey: string,
@@ -168,7 +339,9 @@ async function requestTursoJson(
 ): Promise<unknown> {
   const timeout = createProviderTimeout(context.signal);
   try {
-    const response = await context.fetcher(new URL(input.path, tursoApiBaseUrl), {
+    const url = new URL(input.path, tursoApiBaseUrl);
+    if (input.query) setSearchParams(url, input.query);
+    const response = await context.fetcher(url, {
       method: input.method,
       headers: compactObject({
         authorization: `Bearer ${context.apiKey}`,
