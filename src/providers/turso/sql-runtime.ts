@@ -1,6 +1,7 @@
 import type { ProviderActionHandlerSubset, ProviderRuntimeHandler } from "../provider-runtime.ts";
 
 import { optionalNumber, optionalRawString, optionalRecord } from "../../core/cast.ts";
+import { assertPublicHttpUrl } from "../../core/request.ts";
 import {
   ProviderRequestError,
   providerInputError,
@@ -40,16 +41,19 @@ export function createTursoSqlContext(
   fetcher: typeof fetch,
   signal?: AbortSignal,
 ): TursoSqlContext {
-  const hostname = requiredInputString(values.hostname, "hostname").toLowerCase();
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.turso\.io$/u.test(hostname)) {
-    throw providerInputError("hostname must be a Turso Cloud database hostname ending in .turso.io");
+  const hostname = requiredInputString(values.hostname, "hostname");
+  const destination = assertPublicHttpUrl(`https://${hostname}`, {
+    fieldName: "hostname",
+    createError: providerInputError,
+  });
+  // Keep the database credential within Turso's HTTPS origin. The shared fetcher screens resolved addresses.
+  if (!destination.hostname.endsWith(".turso.io") || destination.username || destination.password || destination.port) {
+    throw providerInputError(
+      "hostname must target a Turso Cloud HTTPS endpoint without user information or a custom port",
+    );
   }
-
   const token = requiredInputString(values.databaseToken, "databaseToken");
-  if (!/^[A-Za-z0-9._~-]+$/u.test(token)) {
-    throw providerInputError("databaseToken contains invalid characters");
-  }
-  return { url: new URL(`https://${hostname}/v2/pipeline`), token, fetcher, signal };
+  return { url: new URL("/v2/pipeline", destination.origin), token, fetcher, signal };
 }
 
 export async function executeTursoSql(
