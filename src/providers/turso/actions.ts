@@ -24,6 +24,26 @@ const organizationSlugSchema = s.nonEmptyString("The organization slug used in t
 const groupNameSchema = s.nonEmptyString("The Turso group name.");
 const databaseNameSchema = s.nonEmptyString("The Turso database name.");
 
+const organizationId = s.nonEmptyString("The Turso organization UUID from get_organization.");
+const databaseTarget = { organizationSlug: organizationSlugSchema, name: databaseNameSchema };
+const configuration = {
+  sizeLimit: s.string({ description: "The size cap, for example 500mb." }),
+  deleteProtection: s.boolean("Whether deletion protection is enabled."),
+  blockReads: s.boolean("Whether reads are blocked."),
+  blockWrites: s.boolean("Whether writes are blocked."),
+  allowedIps: s.array("Allowed IP addresses and CIDR blocks. An empty list removes this restriction.", s.string()),
+  allowedAwsVpcIds: s.array("Allowed AWS VPC endpoint IDs. An empty list removes this restriction.", s.string()),
+};
+const configurationOutput = s.actionOutput({
+  configuration: s.looseObject("Database configuration fields returned by the Platform API."),
+});
+const recoveryPage = {
+  organizationId,
+  limit: s.integer({ description: "Maximum results per page." }),
+  cursor: s.string({ description: "The nextCursor value from the previous page." }),
+};
+const nextCursor = s.string({ description: "The next page cursor when more results are available." });
+
 export const tursoActions: ActionDefinition[] = [
   defineProviderAction(service, {
     name: "list_organizations",
@@ -118,7 +138,10 @@ export const tursoActions: ActionDefinition[] = [
     description: "List Turso databases for one organization.",
     requiredScopes: [],
     inputSchema: s.actionInput(
-      { organizationSlug: organizationSlugSchema },
+      {
+        organizationSlug: organizationSlugSchema,
+        group: s.string({ description: "Only list databases in this group." }),
+      },
       ["organizationSlug"],
       "The input payload for listing Turso databases.",
     ),
@@ -149,6 +172,7 @@ export const tursoActions: ActionDefinition[] = [
         organizationSlug: organizationSlugSchema,
         name: databaseNameSchema,
         group: s.nonEmptyString("The Turso group where the database should be created."),
+        useTursoDb: s.boolean("Use the Turso database engine. Omit to use the Platform default."),
       },
       ["organizationSlug", "name", "group"],
       "The input payload for creating a Turso database.",
@@ -169,5 +193,158 @@ export const tursoActions: ActionDefinition[] = [
       { deleted: s.boolean("Whether the connector finished the delete request successfully.") },
       "The normalized delete result returned by the connector.",
     ),
+  }),
+  defineProviderAction(service, {
+    name: "create_branch",
+    operationType: "write",
+    description: "Create a separate database from an existing database, optionally at a point in time.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(
+      {
+        organizationSlug: organizationSlugSchema,
+        name: s.string({ description: "The name for the new branch." }),
+        group: s.string({ description: "The destination group." }),
+        source: s.string({ description: "The source database name." }),
+        timestamp: s.string({ description: "The ISO 8601 recovery point in the source database's backup window." }),
+      },
+      ["organizationSlug", "name", "group", "source"],
+    ),
+    outputSchema: s.actionOutput({ database: resourceSchema }),
+  }),
+  defineProviderAction(service, {
+    name: "list_branches",
+    operationType: "read",
+    description: "List directly branched databases using the parent's UUID.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(
+      {
+        organizationSlug: organizationSlugSchema,
+        parentId: s.string({ description: "The source database UUID returned as DbId by Turso." }),
+      },
+      ["organizationSlug", "parentId"],
+    ),
+    outputSchema: s.actionOutput({ databases: s.array("The database branches.", resourceSchema) }),
+  }),
+  defineProviderAction(service, {
+    name: "get_database_config",
+    operationType: "read",
+    description: "Retrieve a database's deletion protection, size limit and network access settings.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(databaseTarget, ["organizationSlug", "name"]),
+    outputSchema: configurationOutput,
+  }),
+  defineProviderAction(service, {
+    name: "set_database_config",
+    operationType: "write",
+    description: "Update selected database configuration fields.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(
+      {
+        ...databaseTarget,
+        configuration: s.actionInput(configuration),
+      },
+      ["organizationSlug", "name", "configuration"],
+    ),
+    outputSchema: configurationOutput,
+  }),
+  defineProviderAction(service, {
+    name: "database_analytics",
+    operationType: "read",
+    description: "Get the Platform API's top queries and row counts for a database.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(databaseTarget, ["organizationSlug", "name"]),
+    outputSchema: s.actionOutput({
+      topQueries: s.array(
+        "Top queries and row counts returned by Turso.",
+        s.object("One query statistic.", {
+          query: s.string(),
+          rows_read: s.integer(),
+          rows_written: s.integer(),
+        }),
+      ),
+    }),
+  }),
+  defineProviderAction(service, {
+    name: "list_deleted_databases",
+    operationType: "read",
+    description: "List recently deleted databases that are eligible for recovery.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(
+      {
+        ...recoveryPage,
+        search: s.string({ description: "Filter deleted databases by name." }),
+      },
+      ["organizationId"],
+    ),
+    outputSchema: s.actionOutput(
+      {
+        databases: s.array("Recoverable databases.", resourceSchema),
+        nextCursor,
+      },
+      "A page of recoverable databases.",
+      ["databases"],
+    ),
+  }),
+  defineProviderAction(service, {
+    name: "restore_database",
+    operationType: "write",
+    description: "Restore a recently deleted database by UUID, optionally under a new name.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(
+      {
+        organizationId,
+        databaseId: s.nonEmptyString("The deleted database UUID."),
+        name: s.string({ description: "The optional new name for the restored database." }),
+      },
+      ["organizationId", "databaseId"],
+    ),
+    outputSchema: s.actionOutput({ database: resourceSchema }),
+  }),
+  defineProviderAction(service, {
+    name: "list_deleted_groups",
+    operationType: "read",
+    description: "List recently deleted groups that are eligible for recovery.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(recoveryPage, ["organizationId"]),
+    outputSchema: s.actionOutput(
+      {
+        groups: s.array("Recoverable groups.", resourceSchema),
+        nextCursor,
+      },
+      "A page of recoverable groups.",
+      ["groups"],
+    ),
+  }),
+  defineProviderAction(service, {
+    name: "restore_group",
+    operationType: "write",
+    description: "Restore a deleted group and its databases and report individual database failures.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(
+      {
+        organizationId,
+        groupId: s.nonEmptyString("The deleted group UUID."),
+      },
+      ["organizationId", "groupId"],
+    ),
+    outputSchema: s.actionOutput({
+      group: resourceSchema,
+      databases: s.array("Databases restored with the group.", resourceSchema),
+      failures: s.record("Errors keyed by database UUID.", s.string()),
+    }),
+  }),
+  defineProviderAction(service, {
+    name: "set_organization_restore_enabled",
+    operationType: "write",
+    description: "Set whether deleted groups and databases can be restored in the organization.",
+    requiredScopes: [],
+    inputSchema: s.actionInput(
+      {
+        organizationSlug: organizationSlugSchema,
+        enabled: s.boolean("Whether recovery is enabled."),
+      },
+      ["organizationSlug", "enabled"],
+    ),
+    outputSchema: s.actionOutput({ organization: resourceSchema }),
   }),
 ];
