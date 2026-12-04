@@ -98,9 +98,6 @@ export const tursoSqlHandlers: ProviderActionHandlerSubset<"turso", ProviderRunt
   read_database(input, context) {
     const table = databaseTable(input.table);
     const limit = optionalNumber(input.limit) ?? 100;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
-      throw providerInputError("limit must be an integer between 1 and 1000");
-    }
     if (input.where === undefined) {
       return executeTursoSql({ sql: `SELECT * FROM ${table} LIMIT ?`, args: [limit] }, context);
     }
