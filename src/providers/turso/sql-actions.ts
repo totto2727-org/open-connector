@@ -30,9 +30,9 @@ const sqlResult = s.actionOutput(
   },
   "The statement result returned by the configured Turso database.",
 );
-const table = s.nonEmptyString("The table name in the configured database.");
+const table = s.string({ description: "The table name in the configured database." });
 const filter = s.object("Match rows by one column value, including NULL.", {
-  column: s.nonEmptyString("The column to match."),
+  column: s.string({ description: "The column to match." }),
   value: argument,
 });
 const values = s.withExamples({ ...s.record("Values keyed by column name.", argument), minProperties: 1 }, [
@@ -40,7 +40,7 @@ const values = s.withExamples({ ...s.record("Values keyed by column name.", argu
 ]);
 export const sqliteColumnTypes: readonly string[] = ["INTEGER", "REAL", "TEXT", "BLOB", "NUMERIC"];
 const column = s.object("A SQLite column definition.", {
-  name: s.nonEmptyString("The column name."),
+  name: s.string({ description: "The column name." }),
   type: s.withEnum(s.string(), sqliteColumnTypes),
 });
 const service = "turso";
@@ -54,7 +54,7 @@ export const tursoSqlActions: ActionDefinition[] = [
     requiredScopes: [],
     inputSchema: s.actionInput(
       {
-        sql: s.nonEmptyString("One SQLite statement. Use placeholders for values passed in args."),
+        sql: s.string({ description: "One SQLite statement. Use placeholders for values passed in args." }),
         args: s.union(
           [
             s.array("Values in positional placeholder order.", argument),
@@ -80,7 +80,7 @@ export const tursoSqlActions: ActionDefinition[] = [
       {
         table,
         where: filter,
-        limit: s.integer({ minimum: 1, maximum: 1000, default: 100, description: "Maximum rows to return." }),
+        limit: s.integer({ default: 100, description: "Maximum rows to return." }),
       },
       ["table"],
     ),

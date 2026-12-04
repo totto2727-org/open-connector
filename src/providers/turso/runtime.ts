@@ -2,13 +2,19 @@ import type { CredentialValidationResult } from "../../core/types.ts";
 import type { ProviderActionHandlerSubset } from "../provider-runtime.ts";
 import type { ApiKeyProviderContext } from "../provider-runtime.ts";
 
-import { compactObject, optionalBoolean, optionalNumber, optionalRecord, optionalString } from "../../core/cast.ts";
+import {
+  compactObject,
+  optionalBoolean,
+  optionalNumber,
+  optionalRawString,
+  optionalRecord,
+  optionalString,
+} from "../../core/cast.ts";
 import { encodePathSegment } from "../../core/request.ts";
 import {
   createProviderTimeout,
   isAbortLikeError,
   ProviderRequestError,
-  providerInputError,
   providerResponseError,
   providerUserAgent,
   requiredInputString,
@@ -95,7 +101,7 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
         path: databaseCollectionPath(input),
         method: "GET",
         phase: "execute",
-        query: { group: optionalString(input.group) },
+        query: { group: optionalRawString(input.group) },
       },
       context,
     );
@@ -132,12 +138,12 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
         method: "POST",
         phase: "execute",
         body: {
-          name: requiredInputString(input.name, "name"),
-          group: requiredInputString(input.group, "group"),
+          name: input.name,
+          group: input.group,
           seed: {
             type: "database",
-            name: requiredInputString(input.source, "source"),
-            timestamp: optionalString(input.timestamp),
+            name: input.source,
+            timestamp: optionalRawString(input.timestamp),
           },
         },
       },
@@ -151,7 +157,7 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
         path: databaseCollectionPath(input),
         method: "GET",
         phase: "execute",
-        query: { parent: requiredInputString(input.parentId, "parentId") },
+        query: { parent: optionalRawString(input.parentId) },
       },
       context,
     );
@@ -170,15 +176,14 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
   },
   async set_database_config(input, context) {
     const config = optionalRecord(input.configuration);
-    const body = compactObject({
+    const body = {
       size_limit: config?.sizeLimit,
       delete_protection: config?.deleteProtection,
       block_reads: config?.blockReads,
       block_writes: config?.blockWrites,
       allowed_ips: config?.allowedIps,
       allowed_aws_vpc_ids: config?.allowedAwsVpcIds,
-    });
-    if (!Object.keys(body).length) throw providerInputError("Specify at least one database setting to update");
+    };
     const payload = await requestTursoJson(
       {
         path: `${databasePath(input)}/configuration`,
@@ -211,7 +216,7 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
         path: `${recoveryPath(input)}/databases`,
         method: "GET",
         phase: "execute",
-        query: { ...recoveryPagination(input), deleted: "true", search: optionalString(input.search) },
+        query: { ...recoveryPagination(input), deleted: "true", search: optionalRawString(input.search) },
       },
       context,
     );
@@ -222,7 +227,7 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
   },
   async restore_database(input, context) {
     const databaseId = encodePathSegment(requiredInputString(input.databaseId, "databaseId"));
-    const name = optionalString(input.name);
+    const name = optionalRawString(input.name);
     const payload = await requestTursoJson(
       {
         path: `${recoveryPath(input)}/databases/${databaseId}/restore`,
@@ -268,14 +273,12 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
   },
   async set_organization_restore_enabled(input, context) {
     const organizationSlug = encodePathSegment(requiredInputString(input.organizationSlug, "organizationSlug"));
-    const enabled = optionalBoolean(input.enabled);
-    if (enabled === undefined) throw providerInputError("enabled must be a boolean");
     const payload = await requestTursoJson(
       {
         path: `/v1/organizations/${organizationSlug}`,
         method: "PATCH",
         phase: "execute",
-        body: { restore_enabled: enabled },
+        body: { restore_enabled: input.enabled },
       },
       context,
     );
@@ -297,11 +300,11 @@ function recoveryPath(input: Record<string, unknown>): string {
 
 function recoveryPagination(input: Record<string, unknown>): Record<string, string | undefined> {
   const limit = optionalNumber(input.limit);
-  return { limit: limit === undefined ? undefined : String(limit), cursor: optionalString(input.cursor) };
+  return { limit: limit === undefined ? undefined : String(limit), cursor: optionalRawString(input.cursor) };
 }
 
 function nextRecoveryCursor(payload: unknown): string | undefined {
-  return optionalString(optionalRecord(optionalRecord(payload)?.pagination)?.next);
+  return optionalRawString(optionalRecord(optionalRecord(payload)?.pagination)?.next);
 }
 
 export async function validateTursoCredential(

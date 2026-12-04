@@ -2088,9 +2088,9 @@ describe("ConnectServer", () => {
       },
       {
         action: "list_deleted_databases",
-        input: { organizationId, limit: 1, cursor: "prev+=" },
+        input: { organizationId, limit: 1, cursor: " prev+= " },
         method: "GET",
-        path: `${recovery}/databases?limit=1&cursor=prev%2B%3D&deleted=true`,
+        path: `${recovery}/databases?limit=1&cursor=+prev%2B%3D+&deleted=true`,
         upstream: { databases: [{ DbId: databaseId }], pagination: { next: "next" } },
         output: { databases: [{ raw: { DbId: databaseId } }], nextCursor: "next" },
       },
@@ -2165,14 +2165,27 @@ describe("ConnectServer", () => {
     });
     expect(unusualName.status).toBe(400);
     expect(String(transport.mock.lastCall?.[0])).toBe(`https://api.turso.tech${dbPath}/db%2Fname`);
+    transport.mockResolvedValueOnce(Response.json({ error: "Page limit rejected" }, { status: 400 }));
+    const page = await app.request("/v1/actions/turso.list_deleted_databases", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ input: { organizationId, limit: 1001 } }),
+    });
+    expect(page.status).toBe(400);
+    await expect(page.json()).resolves.toMatchObject({ message: "Page limit rejected" });
+    expect(String(transport.mock.lastCall?.[0])).toBe(
+      `https://api.turso.tech${recovery}/databases?limit=1001&deleted=true`,
+    );
+
     transport.mockResolvedValueOnce(Response.json({ error: "Scope db:configure required" }, { status: 403 }));
     const denied = await app.request("/v1/actions/turso.set_database_config", {
       method: "POST",
       headers: jsonHeaders,
-      body: JSON.stringify({ input: { ...target, configuration: { deleteProtection: true } } }),
+      body: JSON.stringify({ input: { ...target, configuration: {} } }),
     });
     expect(denied.status).toBe(403);
     await expect(denied.json()).resolves.toMatchObject({ errorCode: "authorization_failed" });
+    expect(transport.mock.lastCall?.[1]?.body).toBe("{}");
   });
 
   it("executes bound Turso statements only on the authorized database connection", async () => {
@@ -2414,6 +2427,15 @@ describe("ConnectServer", () => {
     const selected = await structured("read_database", { table, where: { column: "id", value: id } }, readHeaders);
     expect(selected.status).toBe(200);
     await expect(selected.json()).resolves.toMatchObject({ data: { rows: [[id, { type: "text", value: label }]] } });
+    expect(JSON.parse(String(transport.mock.lastCall?.[1]?.body)).requests[0].stmt.args.at(-1)).toEqual({
+      type: "integer",
+      value: "100",
+    });
+    const higherLimit = await structured("read_database", { table, limit: 1001 }, readHeaders);
+    expect(higherLimit.status).toBe(200);
+    expect(JSON.parse(String(transport.mock.lastCall?.[1]?.body)).requests[0].stmt.args).toEqual([
+      { type: "integer", value: "1001" },
+    ]);
     const updated = await structured("write_database", {
       table,
       change: { operation: "update", values: { label: "updated" }, where: { column: "id", value: id } },

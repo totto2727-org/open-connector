@@ -27,22 +27,22 @@ const databaseNameSchema = s.nonEmptyString("The Turso database name.");
 const organizationId = s.nonEmptyString("The Turso organization UUID from get_organization.");
 const databaseTarget = { organizationSlug: organizationSlugSchema, name: databaseNameSchema };
 const configuration = {
-  sizeLimit: s.nonEmptyString("The size cap, for example 500mb."),
+  sizeLimit: s.string({ description: "The size cap, for example 500mb." }),
   deleteProtection: s.boolean("Whether deletion protection is enabled."),
   blockReads: s.boolean("Whether reads are blocked."),
   blockWrites: s.boolean("Whether writes are blocked."),
-  allowedIps: s.stringArray("Allowed IP addresses and CIDR blocks. An empty list removes this restriction."),
-  allowedAwsVpcIds: s.stringArray("Allowed AWS VPC endpoint IDs. An empty list removes this restriction."),
+  allowedIps: s.array("Allowed IP addresses and CIDR blocks. An empty list removes this restriction.", s.string()),
+  allowedAwsVpcIds: s.array("Allowed AWS VPC endpoint IDs. An empty list removes this restriction.", s.string()),
 };
 const configurationOutput = s.actionOutput({
   configuration: s.looseObject("Database configuration fields returned by the Platform API."),
 });
 const recoveryPage = {
   organizationId,
-  limit: s.integer({ minimum: 1, maximum: 1000, description: "Maximum results per page." }),
-  cursor: s.nonEmptyString("The nextCursor value from the previous page."),
+  limit: s.integer({ description: "Maximum results per page." }),
+  cursor: s.string({ description: "The nextCursor value from the previous page." }),
 };
-const nextCursor = s.nonEmptyString("The next page cursor when more results are available.");
+const nextCursor = s.string({ description: "The next page cursor when more results are available." });
 
 export const tursoActions: ActionDefinition[] = [
   defineProviderAction(service, {
@@ -138,7 +138,10 @@ export const tursoActions: ActionDefinition[] = [
     description: "List Turso databases for one organization.",
     requiredScopes: [],
     inputSchema: s.actionInput(
-      { organizationSlug: organizationSlugSchema, group: s.nonEmptyString("Only list databases in this group.") },
+      {
+        organizationSlug: organizationSlugSchema,
+        group: s.string({ description: "Only list databases in this group." }),
+      },
       ["organizationSlug"],
       "The input payload for listing Turso databases.",
     ),
@@ -198,10 +201,11 @@ export const tursoActions: ActionDefinition[] = [
     requiredScopes: [],
     inputSchema: s.actionInput(
       {
-        ...databaseTarget,
-        group: s.nonEmptyString("The destination group."),
-        source: s.nonEmptyString("The source database name."),
-        timestamp: s.nonEmptyString("The ISO 8601 recovery point in the source database's backup window."),
+        organizationSlug: organizationSlugSchema,
+        name: s.string({ description: "The name for the new branch." }),
+        group: s.string({ description: "The destination group." }),
+        source: s.string({ description: "The source database name." }),
+        timestamp: s.string({ description: "The ISO 8601 recovery point in the source database's backup window." }),
       },
       ["organizationSlug", "name", "group", "source"],
     ),
@@ -215,7 +219,7 @@ export const tursoActions: ActionDefinition[] = [
     inputSchema: s.actionInput(
       {
         organizationSlug: organizationSlugSchema,
-        parentId: s.nonEmptyString("The source database UUID returned as DbId by Turso."),
+        parentId: s.string({ description: "The source database UUID returned as DbId by Turso." }),
       },
       ["organizationSlug", "parentId"],
     ),
@@ -237,14 +241,7 @@ export const tursoActions: ActionDefinition[] = [
     inputSchema: s.actionInput(
       {
         ...databaseTarget,
-        configuration: s.requireAnyProperty(s.actionInput(configuration), [
-          "sizeLimit",
-          "deleteProtection",
-          "blockReads",
-          "blockWrites",
-          "allowedIps",
-          "allowedAwsVpcIds",
-        ]),
+        configuration: s.actionInput(configuration),
       },
       ["organizationSlug", "name", "configuration"],
     ),
@@ -275,7 +272,7 @@ export const tursoActions: ActionDefinition[] = [
     inputSchema: s.actionInput(
       {
         ...recoveryPage,
-        search: s.nonEmptyString("Filter deleted databases by name."),
+        search: s.string({ description: "Filter deleted databases by name." }),
       },
       ["organizationId"],
     ),
@@ -297,7 +294,7 @@ export const tursoActions: ActionDefinition[] = [
       {
         organizationId,
         databaseId: s.nonEmptyString("The deleted database UUID."),
-        name: databaseNameSchema,
+        name: s.string({ description: "The optional new name for the restored database." }),
       },
       ["organizationId", "databaseId"],
     ),

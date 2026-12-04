@@ -54,7 +54,8 @@ export async function executeTursoSql(
   context: TursoSqlContext,
   phase: "execute" | "validate" = "execute",
 ): Promise<SqlResult> {
-  const sql = requiredInputString(input.sql, "sql");
+  const sql = optionalRawString(input.sql);
+  if (sql === undefined) throw providerInputError("sql must be a string");
   const args = input.args;
   const namedArgs = optionalRecord(args);
   if (args !== undefined && !Array.isArray(args) && !namedArgs) {
@@ -188,7 +189,8 @@ function databaseTable(name: unknown): string {
 
 function quoteIdentifier(raw: unknown, label: string): string {
   const name = optionalRawString(raw);
-  if (!name || name.includes("\0")) throw providerInputError(`${label} must be a nonempty SQLite identifier`);
+  if (name === undefined || name.includes("\0"))
+    throw providerInputError(`${label} must be a SQLite identifier without NUL characters`);
   return `"${name.replaceAll('"', '""')}"`;
 }
 
@@ -197,7 +199,7 @@ function encodeArgument(value: unknown): SqlValue {
   const text = optionalRawString(value);
   if (text !== undefined) return { type: "text", value: text };
   const number = optionalNumber(value);
-  if (number !== undefined && Number.isFinite(number)) {
+  if (number !== undefined) {
     if (!Number.isInteger(number)) return { type: "float", value: number };
     if (Number.isSafeInteger(number)) return { type: "integer", value: String(number) };
     throw providerInputError("Pass unsafe integer arguments as typed integer or float objects");
@@ -209,7 +211,7 @@ function encodeArgument(value: unknown): SqlValue {
   }
   if (record?.type === "float") {
     const float = optionalNumber(record.value);
-    if (float !== undefined && Number.isFinite(float)) return { type: "float", value: float };
+    if (float !== undefined) return { type: "float", value: float };
   }
   if (record?.type === "blob") {
     const encoded = optionalRawString(record.base64);
