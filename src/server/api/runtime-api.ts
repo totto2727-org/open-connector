@@ -174,6 +174,33 @@ export function writeRuntimeFailure(context: Context, input: RuntimeFailureInput
 }
 
 /** Return a buffered upstream response without the runtime success envelope or execution metadata. */
+/** Stream only valid Git responses and keep provider authentication and redirects at the gateway. */
+export async function writeRuntimeGitResponse(upstream: Response, contentType: string): Promise<Response> {
+  const responseHeaders = new Headers({
+    "cache-control": "no-store",
+    "content-security-policy": "sandbox",
+    "x-content-type-options": "nosniff",
+  });
+  if (upstream.status === 200 && upstream.headers.get("content-type") === contentType && upstream.body) {
+    responseHeaders.set("content-type", contentType);
+    return new Response(upstream.body, { headers: responseHeaders });
+  }
+
+  // Never relay upstream error bodies, authentication challenges or redirect locations.
+  await upstream.body?.cancel().catch(() => undefined);
+  responseHeaders.set("content-type", "text/plain; charset=utf-8");
+  if (upstream.status === 401 || upstream.status === 403 || upstream.status === 404) {
+    return new Response("The saved GitHub credential could not access this repository.", {
+      status: upstream.status === 404 ? 404 : 403,
+      headers: responseHeaders,
+    });
+  }
+  if (upstream.status === 429) {
+    return new Response("GitHub request rate limit reached.", { status: 429, headers: responseHeaders });
+  }
+  return new Response("GitHub returned an unexpected Smart HTTP response.", { status: 502, headers: responseHeaders });
+}
+
 export function writeRuntimePassthroughResponse(context: Context, response: ProxyResponse): Response {
   if (!Number.isInteger(response.status) || response.status < 200 || response.status > 599) {
     return writeRuntimePassthroughFailure(context, {

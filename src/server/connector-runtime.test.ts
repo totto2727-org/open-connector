@@ -1,9 +1,13 @@
 import type { ProviderHttpAttempt } from "../core/provider-http-dispatch.ts";
 import type { ConnectorRuntime, ConnectorRuntimeOptions } from "./connector-runtime.ts";
 
-import { cp, mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { serve } from "@hono/node-server";
+import { execFile, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createConnectorRuntime } from "./connector-runtime.ts";
 import { AesGcmSecretCodec } from "./secrets/secret-codec.ts";
@@ -76,6 +80,162 @@ describe("headless runtime", () => {
     }
     expect(new Headers(fetcher.mock.calls[2]?.[1]?.headers).get("x-workspace-slug")).toBe("example");
   });
+  it(
+    "streams Git packs through the gateway and enforces repository and token grants",
+    { timeout: 30_000 },
+    async () => {
+      const options = await fixture();
+      const gitRoot = join(options.dataDir, "../git");
+      const seed = join(gitRoot, "seed");
+      const clone = join(gitRoot, "clone");
+      const upstreamRepo = join(gitRoot, "owner/repo.git");
+      const git = promisify(execFile);
+      const env = {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+      };
+      const runGit = (...args: string[]) =>
+        git("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args], { env });
+      await mkdir(join(gitRoot, "owner"), { recursive: true });
+      await runGit("init", "--initial-branch=main", seed);
+      await runGit("-C", seed, "commit", "--allow-empty", "-m", "seed");
+      await runGit("clone", "--bare", seed, upstreamRepo);
+      await runGit("-C", upstreamRepo, "config", "http.receivepack", "true");
+      const initial = (await runGit("-C", seed, "rev-parse", "HEAD")).stdout.trim();
+
+      vi.stubGlobal("fetch", async () => Response.json({ id: 1, login: "fixture-account" }));
+      runtime = await createConnectorRuntime(options);
+      const connection = await request("/v1/connections/github/connect/api-key", { apiKey: "fixture-secret" });
+      expect(connection.status).toBe(200);
+      const connectionId = (await connection.json()).data.id as string;
+      const makeToken = async (name: string, allowedProxies: string[], allowedConnections = [connectionId]) => {
+        const response = await request("/api/runtime-tokens", { name, allowedProxies, allowedConnections });
+        expect(response.status).toBe(200);
+        return (await response.json()) as { token: string; record: { id: string } };
+      };
+      const writer = await makeToken("writer", ["github-git"]);
+      const reader = await makeToken("reader", ["github-git"]);
+      const unlisted = await makeToken("unlisted", ["github-git"]);
+      const rest = await makeToken("rest", ["github"]);
+      const otherConnection = await makeToken("other", ["github-git"], ["other"]);
+      await runtime.close();
+      runtime = await createConnectorRuntime({
+        ...options,
+        githubGitGrants: [
+          { tokenId: writer.record.id, connectionId, repository: "owner/repo", access: "write" },
+          { tokenId: reader.record.id, connectionId, repository: "owner/repo", access: "read" },
+          { tokenId: rest.record.id, connectionId, repository: "owner/repo", access: "write" },
+          { tokenId: otherConnection.record.id, connectionId, repository: "owner/repo", access: "write" },
+        ],
+      });
+      const transport = vi.fn<typeof fetch>(async (input, init) => {
+        const url = new URL(String(input));
+        expect(url.origin).toBe("https://github.com");
+        expect(url.pathname).toMatch(/^\/owner\/repo\.git\/(?:info\/refs|git-upload-pack|git-receive-pack)$/);
+        expect(init?.redirect).toBe("manual");
+        const headers = new Headers(init?.headers);
+        expect(headers.get("authorization")).toBe(
+          `Basic ${Buffer.from("x-access-token:fixture-secret").toString("base64")}`,
+        );
+        expect(headers.has("cookie")).toBe(false);
+        expect(headers.has("x-oo-connector-app-id")).toBe(false);
+        const body = init?.body ? Buffer.from(await new Response(init.body).arrayBuffer()) : undefined;
+        const backend = spawnSync("git", ["http-backend"], {
+          input: body,
+          maxBuffer: 8 * 1024 * 1024,
+          env: {
+            ...env,
+            GIT_PROJECT_ROOT: gitRoot,
+            GIT_HTTP_EXPORT_ALL: "1",
+            PATH_INFO: url.pathname,
+            QUERY_STRING: url.search.slice(1),
+            REQUEST_METHOD: init?.method ?? "GET",
+            CONTENT_TYPE: headers.get("content-type") ?? "",
+            CONTENT_LENGTH: String(body?.length ?? 0),
+            HTTP_CONTENT_ENCODING: headers.get("content-encoding") ?? "",
+            HTTP_GIT_PROTOCOL: headers.get("git-protocol") ?? "",
+            REMOTE_USER: "fixture-account",
+          },
+        });
+        expect(backend.status, backend.stderr.toString()).toBe(0);
+        const boundary = backend.stdout.indexOf("\r\n\r\n");
+        expect(boundary).toBeGreaterThan(0);
+        const responseHeaders = new Headers();
+        for (const line of backend.stdout.subarray(0, boundary).toString().split("\r\n")) {
+          const separator = line.indexOf(":");
+          responseHeaders.append(line.slice(0, separator), line.slice(separator + 1).trim());
+        }
+        const status = Number(responseHeaders.get("status")?.split(" ")[0] ?? "200");
+        return new Response(backend.stdout.subarray(boundary + 4), { status, headers: responseHeaders });
+      });
+      vi.stubGlobal("fetch", transport);
+
+      const path = "/v1/git/github/owner/repo.git";
+      const refs = "/info/refs?service=git-upload-pack";
+      expect((await request(path + refs, undefined, "runtime-token")).status).toBe(401);
+      expect((await request(path + refs, undefined, unlisted.token)).status).toBe(403);
+      expect((await request(path + refs, undefined, rest.token)).status).toBe(403);
+      expect((await request(path + refs, undefined, otherConnection.token)).status).toBe(403);
+      expect((await request("/v1/git/github/owner/other.git" + refs, undefined, writer.token)).status).toBe(403);
+      expect((await request(path + refs + "&service=git-receive-pack", undefined, writer.token)).status).toBe(400);
+      expect((await request(path + "/info/refs?service=git-receive-pack", undefined, reader.token)).status).toBe(403);
+      expect((await request(path + "/git-receive-pack", {}, reader.token)).status).toBe(403);
+      expect((await request("/v1/passthrough/github/user", undefined, writer.token)).status).toBe(403);
+      expect(transport).not.toHaveBeenCalled();
+
+      const redirect = Response.redirect("https://example.test/redirect", 307);
+      transport.mockResolvedValueOnce(redirect);
+      const rejected = await request(path + refs, undefined, writer.token);
+      expect(rejected.status).toBe(502);
+      expect(rejected.headers.get("location")).toBeNull();
+      expect(transport).toHaveBeenCalledOnce();
+
+      const local = serve({ fetch: runtime.fetch, hostname: "127.0.0.1", port: 0 });
+      try {
+        await new Promise<void>((ready, fail) => {
+          local.once("listening", ready);
+          local.once("error", fail);
+        });
+        const address = local.address();
+        if (!address || typeof address === "string") throw new Error("Missing Git fixture listener.");
+        const remote = `http://127.0.0.1:${address.port}/connector${path}`;
+        const withToken = (token: string, ...args: string[]) =>
+          runGit(
+            "-c",
+            `http.${remote}.extraHeader=Authorization: Bearer ${token}`,
+            "-c",
+            "http.followRedirects=false",
+            ...args,
+          );
+        expect((await withToken(reader.token, "ls-remote", remote, "HEAD")).stdout.trim()).toBe(`${initial}\tHEAD`);
+        await withToken(reader.token, "clone", remote, clone);
+        await runGit("-C", seed, "switch", "-c", "gateway-test");
+        await withToken(writer.token, "-C", seed, "push", remote, "HEAD:refs/heads/gateway-test");
+
+        const contents = randomBytes(2 * 1024 * 1024);
+        await writeFile(join(seed, "binary.dat"), contents);
+        await runGit("-C", seed, "add", "binary.dat");
+        await runGit("-C", seed, "commit", "-m", "binary fixture");
+        const tip = (await runGit("-C", seed, "rev-parse", "HEAD")).stdout.trim();
+        await expect(
+          withToken(reader.token, "-C", seed, "push", remote, "HEAD:refs/heads/gateway-test"),
+        ).rejects.toThrow(/403/);
+        await withToken(writer.token, "-C", seed, "push", remote, "HEAD:refs/heads/gateway-test");
+        expect((await withToken(reader.token, "ls-remote", remote, "refs/heads/gateway-test")).stdout.trim()).toBe(
+          `${tip}\trefs/heads/gateway-test`,
+        );
+        await withToken(reader.token, "-C", clone, "fetch", "origin", "gateway-test");
+        await runGit("-C", clone, "checkout", "--detach", "FETCH_HEAD");
+        expect((await readFile(join(clone, "binary.dat"))).equals(contents)).toBe(true);
+        expect((await runGit("-C", upstreamRepo, "rev-parse", "refs/heads/main")).stdout.trim()).toBe(initial);
+      } finally {
+        await new Promise<void>((done, fail) => local.close((error) => (error ? fail(error) : done())));
+      }
+    },
+  );
+
   it.each([45, undefined])(
     "preserves console and runtime denial formats with retry delay %s",
     async (retryAfterSeconds) => {

@@ -480,6 +480,10 @@ JSON formatting and compressed wire bytes may change because the existing engine
 The gateway overrides upstream `Content-Security-Policy` with `sandbox` and `X-Content-Type-Options` with `nosniff` so HTML/SVG cannot execute as a same-origin gateway application.
 SSE, WebSocket, native MCP, cookie-dependent browser sessions, and exact transport fidelity are not supported by this route.
 
+## GitHub Git Smart HTTP
+
+A separately granted Git route streams Git pack data for a specific GitHub repository. See [GitHub Git over HTTPS](github-git.md) for gateway grants and the Git client contract.
+
 ## Local Admin Endpoints
 
 These endpoints power the Web Console, examples, and setup scripts:
