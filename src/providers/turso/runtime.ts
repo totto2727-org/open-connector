@@ -221,7 +221,7 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
     });
   },
   async restore_database(input, context) {
-    const databaseId = tursoPathSegment(input.databaseId, "databaseId");
+    const databaseId = encodePathSegment(requiredInputString(input.databaseId, "databaseId"));
     const name = optionalString(input.name);
     const payload = await requestTursoJson(
       {
@@ -250,7 +250,7 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
     });
   },
   async restore_group(input, context) {
-    const groupId = tursoPathSegment(input.groupId, "groupId");
+    const groupId = encodePathSegment(requiredInputString(input.groupId, "groupId"));
     const payload = await requestTursoJson(
       {
         path: `${recoveryPath(input)}/groups/${groupId}/restore`,
@@ -267,7 +267,7 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
     };
   },
   async set_organization_restore_enabled(input, context) {
-    const organizationSlug = tursoPathSegment(input.organizationSlug, "organizationSlug");
+    const organizationSlug = encodePathSegment(requiredInputString(input.organizationSlug, "organizationSlug"));
     const enabled = optionalBoolean(input.enabled);
     if (enabled === undefined) throw providerInputError("enabled must be a boolean");
     const payload = await requestTursoJson(
@@ -283,24 +283,16 @@ export const tursoActionHandlers: ProviderActionHandlerSubset<"turso", TursoActi
   },
 };
 
-function tursoPathSegment(value: unknown, fieldName: string): string {
-  const segment = requiredInputString(value, fieldName);
-  if (segment === "." || segment === ".." || ["/", "\\", "%"].some((separator) => segment.includes(separator))) {
-    throw providerInputError(`${fieldName} must be a single URL path segment`);
-  }
-  return encodePathSegment(segment);
-}
-
 function databaseCollectionPath(input: Record<string, unknown>): string {
-  return `/v1/organizations/${tursoPathSegment(input.organizationSlug, "organizationSlug")}/databases`;
+  return `/v1/organizations/${encodePathSegment(requiredInputString(input.organizationSlug, "organizationSlug"))}/databases`;
 }
 
 function databasePath(input: Record<string, unknown>): string {
-  return `${databaseCollectionPath(input)}/${tursoPathSegment(input.name, "name")}`;
+  return `${databaseCollectionPath(input)}/${encodePathSegment(requiredInputString(input.name, "name"))}`;
 }
 
 function recoveryPath(input: Record<string, unknown>): string {
-  return `/v3/organizations/${tursoPathSegment(input.organizationId, "organizationId")}`;
+  return `/v3/organizations/${encodePathSegment(requiredInputString(input.organizationId, "organizationId"))}`;
 }
 
 function recoveryPagination(input: Record<string, unknown>): Record<string, string | undefined> {

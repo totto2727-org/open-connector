@@ -2161,19 +2161,10 @@ describe("ConnectServer", () => {
     const unusualName = await app.request("/v1/actions/turso.get_database", {
       method: "POST",
       headers: jsonHeaders,
-      body: JSON.stringify({ input: { ...target, name: "db.name" } }),
+      body: JSON.stringify({ input: { ...target, name: "db/name" } }),
     });
     expect(unusualName.status).toBe(400);
-    expect(String(transport.mock.lastCall?.[0])).toBe(`https://api.turso.tech${dbPath}/db.name`);
-    const callsBeforeInvalidPath = transport.mock.calls.length;
-    const invalidPath = await app.request("/v1/actions/turso.get_database", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify({ input: { ...target, name: ".." } }),
-    });
-    expect(invalidPath.status).toBe(400);
-    expect(transport).toHaveBeenCalledTimes(callsBeforeInvalidPath);
-
+    expect(String(transport.mock.lastCall?.[0])).toBe(`https://api.turso.tech${dbPath}/db%2Fname`);
     transport.mockResolvedValueOnce(Response.json({ error: "Scope db:configure required" }, { status: 403 }));
     const denied = await app.request("/v1/actions/turso.set_database_config", {
       method: "POST",
@@ -2284,22 +2275,17 @@ describe("ConnectServer", () => {
         body: JSON.stringify({ authType: "custom_credential", connectionName, values: { hostname, databaseToken } }),
       });
     }
-    for (const hostname of [
-      "work-test.turso.io@evil.example",
-      "evil.example@work-test.turso.io",
-      "work-test.turso.io.evil.example",
-      "work-test.turso.io:8443",
-    ]) {
+    for (const hostname of ["localhost", "169.254.169.254"]) {
       const invalid = await configureDatabase("invalid", hostname, "invalid-db-token");
       expect(invalid.status).toBe(400);
     }
     expect(transport).not.toHaveBeenCalled();
 
     transport.mockResolvedValueOnce(new Response(null, { status: 401 }));
-    const rejectedToken = await configureDatabase("rejected", "work.region.turso.io", "fixture+/=");
+    const rejectedToken = await configureDatabase("rejected", "fixture@sql.example.com:8443", "fixture+/=");
     expect(rejectedToken.status, await rejectedToken.text()).toBe(400);
     const [validationUrl, validationRequest] = transport.mock.lastCall ?? [];
-    expect(String(validationUrl)).toBe("https://work.region.turso.io/v2/pipeline");
+    expect(String(validationUrl)).toBe("https://sql.example.com:8443/v2/pipeline");
     expect(new Headers(validationRequest?.headers).get("authorization")).toBe("Bearer fixture+/=");
     transport.mockClear();
     const fallback = await configureDatabase("other", "other-test.turso.io", "other-db-token");

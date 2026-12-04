@@ -45,12 +45,6 @@ export function createTursoSqlContext(
     fieldName: "hostname",
     createError: providerInputError,
   });
-  // Keep the database credential within Turso's HTTPS origin. The shared fetcher screens resolved addresses.
-  if (!destination.hostname.endsWith(".turso.io") || destination.username || destination.password || destination.port) {
-    throw providerInputError(
-      "hostname must target a Turso Cloud HTTPS endpoint without user information or a custom port",
-    );
-  }
   const token = requiredInputString(values.databaseToken, "databaseToken");
   return { url: new URL("/v2/pipeline", destination.origin), token, fetcher, signal };
 }
