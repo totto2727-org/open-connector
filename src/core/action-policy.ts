@@ -138,7 +138,7 @@ export class ActionPolicySnapshot {
     return { allowed: true, checks };
   }
 
-  evaluateProxy(service: string): ActionPolicyDecision {
+  evaluateProxy(service: string, tokenProxy: string = service): ActionPolicyDecision {
     for (const layer of this.proxyLayers) {
       const blocked = layer.blockedProxies.find((rule) => rule.matches(service));
       if (blocked) {
@@ -169,12 +169,12 @@ export class ActionPolicySnapshot {
     }
 
     if (this.tokenProxyRules) {
-      const allowed = this.tokenProxyRules.find((rule) => rule.matches(service));
+      const allowed = this.tokenProxyRules.find((rule) => rule.matches(tokenProxy));
       if (!allowed) {
         return {
           allowed: false,
           code: "proxy_not_allowed",
-          message: `${service} proxy is not granted to this runtime token.`,
+          message: `${tokenProxy} proxy is not granted to this runtime token.`,
           checks: [...checks, { source: "token", outcome: "allow_miss" }],
         };
       }
