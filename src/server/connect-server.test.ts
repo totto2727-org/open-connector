@@ -2219,9 +2219,10 @@ describe("ConnectServer", () => {
         expect(String(url)).toBe("https://work-test.turso.io/v2/pipeline");
         expect(authorization).toBe("Bearer work-db-token");
         if (sql === "INSERT INTO items VALUES (?, ?)") {
+          expect(namedArgs).toBeUndefined();
           expect(args).toEqual([
             { type: "integer", value: "9007199254740993" },
-            { type: "text", value: "'); DROP TABLE items; --" },
+            { type: "text", value: `O'Reilly "West"; (sample)` },
           ]);
           const statement = db.prepare(sql);
           statement.setReadBigInts(true);
@@ -2229,6 +2230,7 @@ describe("ConnectServer", () => {
           result.affected_row_count = Number(write.changes);
           result.last_insert_rowid = String(write.lastInsertRowid);
         } else if (sql === "SELECT id, label FROM items WHERE id = :id") {
+          expect(args).toBeUndefined();
           expect(namedArgs).toEqual([{ name: "id", value: { type: "integer", value: "9007199254740993" } }]);
           const statement = db.prepare(sql);
           statement.setReadBigInts(true);
@@ -2363,7 +2365,7 @@ describe("ConnectServer", () => {
     expect(transport).toHaveBeenCalledTimes(3);
 
     const id = { type: "integer", value: "9007199254740993" };
-    const label = "'); DROP TABLE items; --";
+    const label = `O'Reilly "West"; (sample)`;
     const write = await execute({ sql: "INSERT INTO items VALUES (?, ?)", args: [id, label] }, "work");
     expect(write.status).toBe(200);
     await expect(write.json()).resolves.toMatchObject({ data: { affectedRowCount: 1, lastInsertRowId: id.value } });
@@ -2383,7 +2385,8 @@ describe("ConnectServer", () => {
         body: JSON.stringify({ connectionName: "work", input }),
       });
     }
-    const table = 'weird"table';
+    const table = 'inventory "West"; draft';
+    const labelColumn = 'item "label"; note';
     const schema = await structured("evolve_schema", {
       table,
       change: { operation: "create_table", columns: [{ name: "id", type: "INTEGER" }] },
@@ -2391,15 +2394,24 @@ describe("ConnectServer", () => {
     expect(schema.status).toBe(200);
     const add = await structured("evolve_schema", {
       table,
-      change: { operation: "add_column", column: { name: "label", type: "TEXT" } },
+      change: { operation: "add_column", column: { name: labelColumn, type: "TEXT" } },
     });
     expect(add.status).toBe(200);
     const insert = await structured("write_database", {
       table,
-      change: { operation: "insert", values: { id, label } },
+      change: { operation: "insert", values: { id, [labelColumn]: label } },
     });
     expect(insert.status).toBe(200);
     await expect(insert.json()).resolves.toMatchObject({ data: { affectedRowCount: 1 } });
+    expect(JSON.parse(String(transport.mock.lastCall?.[1]?.body)).requests[0].stmt).toMatchObject({
+      sql: 'INSERT INTO main."inventory ""West""; draft" ("id", "item ""label""; note") VALUES (?, ?)',
+      args: [id, { type: "text", value: label }],
+    });
+    const sibling = await structured("write_database", {
+      table,
+      change: { operation: "insert", values: { id: 7, [labelColumn]: "Untouched" } },
+    });
+    expect(sibling.status).toBe(200);
     const readToken = await app.request("/api/runtime-tokens", {
       method: "POST",
       headers: jsonHeaders,
@@ -2423,30 +2435,69 @@ describe("ConnectServer", () => {
     await expect(forbidden.json()).resolves.toMatchObject({ errorCode: "action_not_allowed" });
     const injected = await structured("read_database", { table, sql: "DROP TABLE items" }, readHeaders);
     expect(injected.status).toBe(400);
+    const genericDenied = await structured("execute_sql", { sql: "SELECT ?", args: [label] }, readHeaders);
+    expect(genericDenied.status).toBe(400);
+    await expect(genericDenied.json()).resolves.toMatchObject({ errorCode: "action_not_allowed" });
     expect(transport).toHaveBeenCalledTimes(callsBeforeDenied);
-    const selected = await structured("read_database", { table, where: { column: "id", value: id } }, readHeaders);
+    const selected = await structured(
+      "read_database",
+      { table, where: { column: labelColumn, value: label } },
+      readHeaders,
+    );
     expect(selected.status).toBe(200);
     await expect(selected.json()).resolves.toMatchObject({ data: { rows: [[id, { type: "text", value: label }]] } });
-    expect(JSON.parse(String(transport.mock.lastCall?.[1]?.body)).requests[0].stmt.args.at(-1)).toEqual({
-      type: "integer",
-      value: "100",
+    expect(JSON.parse(String(transport.mock.lastCall?.[1]?.body)).requests[0].stmt).toMatchObject({
+      sql: 'SELECT * FROM main."inventory ""West""; draft" WHERE main."inventory ""West""; draft"."item ""label""; note" IS ? LIMIT ?',
+      args: [
+        { type: "text", value: label },
+        { type: "integer", value: "100" },
+      ],
     });
     const higherLimit = await structured("read_database", { table, limit: 1001 }, readHeaders);
     expect(higherLimit.status).toBe(200);
     expect(JSON.parse(String(transport.mock.lastCall?.[1]?.body)).requests[0].stmt.args).toEqual([
       { type: "integer", value: "1001" },
     ]);
+    const newLabel = `D'Angelo "East"; (updated)`;
     const updated = await structured("write_database", {
       table,
-      change: { operation: "update", values: { label: "updated" }, where: { column: "id", value: id } },
+      change: {
+        operation: "update",
+        values: { [labelColumn]: newLabel },
+        where: { column: labelColumn, value: label },
+      },
     });
     expect(updated.status).toBe(200);
     await expect(updated.json()).resolves.toMatchObject({ data: { affectedRowCount: 1 } });
-    const deleted = await structured("delete_from_database", { table, where: { column: "id", value: id } });
+    expect(JSON.parse(String(transport.mock.lastCall?.[1]?.body)).requests[0].stmt.args).toEqual([
+      { type: "text", value: newLabel },
+      { type: "text", value: label },
+    ]);
+    const deleted = await structured("delete_from_database", {
+      table,
+      where: { column: labelColumn, value: newLabel },
+    });
     expect(deleted.status).toBe(200);
     await expect(deleted.json()).resolves.toMatchObject({ data: { affectedRowCount: 1 } });
+    expect(JSON.parse(String(transport.mock.lastCall?.[1]?.body)).requests[0].stmt.args).toEqual([
+      { type: "text", value: newLabel },
+    ]);
+    const remaining = await structured("read_database", { table }, readHeaders);
+    expect(remaining.status).toBe(200);
+    await expect(remaining.json()).resolves.toMatchObject({
+      data: {
+        rows: [
+          [
+            { type: "integer", value: "7" },
+            { type: "text", value: "Untouched" },
+          ],
+        ],
+      },
+    });
     const dropped = await structured("evolve_schema", { table, change: { operation: "drop_table" } });
     expect(dropped.status).toBe(200);
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()).toEqual([{ name: "items" }]);
+    expect(db.prepare("SELECT label FROM items").all()).toEqual([{ label }]);
 
     transport.mockResolvedValueOnce(
       Response.json({

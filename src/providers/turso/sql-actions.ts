@@ -38,10 +38,16 @@ const filter = s.object("Match rows by one column value, including NULL.", {
 const values = s.withExamples({ ...s.record("Values keyed by column name.", argument), minProperties: 1 }, [
   { name: "example" },
 ]);
-export const sqliteColumnTypes: readonly string[] = ["INTEGER", "REAL", "TEXT", "BLOB", "NUMERIC"];
+export const sqliteColumnTypes: ReadonlyMap<string, string> = new Map([
+  ["INTEGER", "INTEGER"],
+  ["REAL", "REAL"],
+  ["TEXT", "TEXT"],
+  ["BLOB", "BLOB"],
+  ["NUMERIC", "NUMERIC"],
+]);
 const column = s.object("A SQLite column definition.", {
   name: s.string({ description: "The column name." }),
-  type: s.withEnum(s.string(), sqliteColumnTypes),
+  type: s.withEnum(s.string(), [...sqliteColumnTypes.keys()]),
 });
 const service = "turso";
 

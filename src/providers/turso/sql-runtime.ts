@@ -178,8 +178,8 @@ function sqlMatch(table: string, raw: unknown): SqlMatch {
 
 function sqlColumnDefinition(raw: unknown): string {
   const column = optionalRecord(raw);
-  const type = requiredInputString(column?.type, "column.type");
-  if (!sqliteColumnTypes.includes(type)) throw providerInputError("column.type is unsupported");
+  const type = sqliteColumnTypes.get(optionalRawString(column?.type) ?? "");
+  if (type === undefined) throw providerInputError("column.type is unsupported");
   return `${quoteIdentifier(column?.name, "column.name")} ${type}`;
 }
 
