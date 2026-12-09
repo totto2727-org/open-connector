@@ -21,6 +21,83 @@ afterEach(async () => {
 });
 
 describe("headless runtime", () => {
+  it("connects a FateDB instance and proxies /api and /mcp with Cloudflare Access headers without exposing the secret", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ name: "fatedb", version: "0.12.0", hostname: "fatedb.totto2727.dev" }))
+      .mockResolvedValueOnce(Response.json({ graphs: ["default"] }))
+      .mockResolvedValueOnce(Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }))
+      .mockResolvedValueOnce(Response.json({ name: "fatedb" }));
+    vi.stubGlobal("fetch", fetcher);
+    runtime = await createConnectorRuntime(await fixture(["fatedb"]));
+    const connected = await request("/v1/connections/fatedb/connect/api-key", {
+      apiKey: "fatedb-service-token-secret",
+      extra: { clientId: "fatedb-service-token-id.access" },
+    });
+    expect(connected.status).toBe(200);
+    const connection = await connected.json();
+    expect(connection).toMatchObject({ success: true });
+    expect(JSON.stringify(connection)).not.toContain("fatedb-service-token-secret");
+    const connectionId = connection.data.id;
+    const proxiedApi = await runtime.fetch(
+      new Request(`${publicOrigin}/v1/proxy/fatedb`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer runtime-token",
+          "content-type": "application/json",
+          "x-oo-connector-app-id": connectionId,
+        },
+        body: JSON.stringify({ endpoint: "/api/graphs", method: "GET" }),
+      }),
+    );
+    expect(proxiedApi.status, await proxiedApi.clone().text()).toBe(200);
+    expect(await proxiedApi.json()).toMatchObject({
+      success: true,
+      data: { status: 200, data: { graphs: ["default"] } },
+      meta: { service: "fatedb", executionId: expect.any(String) },
+    });
+    const proxiedMcp = await runtime.fetch(
+      new Request(`${publicOrigin}/v1/proxy/fatedb`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer runtime-token",
+          "content-type": "application/json",
+          "x-oo-connector-app-id": connectionId,
+        },
+        body: JSON.stringify({
+          endpoint: "/mcp",
+          method: "POST",
+          body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        }),
+      }),
+    );
+    expect(proxiedMcp.status, await proxiedMcp.clone().text()).toBe(200);
+    expect(await proxiedMcp.json()).toMatchObject({
+      success: true,
+      data: { status: 200, data: { jsonrpc: "2.0", id: 1, result: { tools: [] } } },
+    });
+    const native = await runtime.fetch(
+      new Request(`${publicOrigin}/v1/passthrough/fatedb/api/instance`, {
+        headers: {
+          authorization: "Bearer runtime-token",
+          "x-oo-connector-app-id": connectionId,
+        },
+      }),
+    );
+    expect(native.status).toBe(200);
+    expect(await native.json()).toEqual({ name: "fatedb" });
+    expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://fatedb.totto2727.dev/api/instance",
+      "https://fatedb.totto2727.dev/api/graphs",
+      "https://fatedb.totto2727.dev/mcp",
+      "https://fatedb.totto2727.dev/api/instance",
+    ]);
+    for (const [, init] of fetcher.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("cf-access-client-id")).toBe("fatedb-service-token-id.access");
+      expect(headers.get("cf-access-client-secret")).toBe("fatedb-service-token-secret");
+    }
+  });
   it("connects a Projektor backend and proxies its API without exposing the saved token", async () => {
     const fetcher = vi
       .fn<typeof fetch>()
