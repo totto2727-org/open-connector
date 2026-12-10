@@ -15,6 +15,7 @@ import type { TriggerRunner } from "../triggers/trigger-runner.ts";
 import type { LocalAuthOptions } from "./api/auth.ts";
 import type { RuntimeActionHttpResult } from "./api/runtime-api.ts";
 import type { ITransitFileService } from "./files/transit-file-store.ts";
+import type { GitHubGitGrant } from "./git/github-git-config.ts";
 import type { IIdempotencyStore } from "./storage/idempotency-store.ts";
 import type { IRuntimePolicyStore } from "./storage/runtime-policy-store.ts";
 import type { RunLogCaller, RunLogListInput } from "./storage/runtime-store.ts";
@@ -83,6 +84,7 @@ import {
 } from "./api/runtime-api.ts";
 import { renderSaasCompletionPage } from "./api/saas-completion-page.ts";
 import { TransitFileError } from "./files/transit-file-store.ts";
+import { serveGitHubGit } from "./git/github-git-route.ts";
 import { ProxyRunner } from "./proxy/proxy-runner.ts";
 import { decodeRunLogCursor } from "./storage/runtime-store.ts";
 import { summarizeRuntimeToken } from "./storage/runtime-token-service.ts";
@@ -136,6 +138,7 @@ export async function preloadOptionalServerModules(): Promise<void> {
  */
 export interface IConnectServerOptions {
   providerHttpDispatch?: ProviderHttpDispatchOptions;
+  githubGitGrants?: readonly GitHubGitGrant[];
   catalog: CatalogStore;
   /** Public origin of this runtime, used for the HTTP request examples in Action guides. */
   publicOrigin: string;
@@ -280,6 +283,17 @@ export class ConnectServer {
       this.listRuntimeAppsByService(context, context.req.param("service")),
     );
     app.post("/v1/proxy/:service", (context) => this.createRuntimeProxyRequest(context, context.req.param("service")));
+    const githubGitGrants = this.options.githubGitGrants;
+    if (githubGitGrants?.length) {
+      app.all("/v1/git/github/*", (context) =>
+        serveGitHubGit(context, {
+          grants: githubGitGrants,
+          connections: this.options.connections,
+          getPolicy: (requestContext) => this.getPolicySnapshot(requestContext),
+          providerHttpDispatch: this.options.providerHttpDispatch,
+        }),
+      );
+    }
     app.all("/v1/passthrough/:service", (context) =>
       this.createRuntimePassthroughRequest(context, context.req.param("service")),
     );

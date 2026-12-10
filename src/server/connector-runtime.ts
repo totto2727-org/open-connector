@@ -4,6 +4,7 @@ import type { RuntimeLogger } from "../core/types.ts";
 import type { RuntimeJwtConfig } from "./api/runtime-jwt.ts";
 import type { S3TransitClientOptions } from "./files/s3-transit-files.ts";
 import type { IStagedTransitFileService } from "./files/transit-file-store.ts";
+import type { GitHubGitGrant } from "./git/github-git-config.ts";
 
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -84,6 +85,7 @@ export interface ConnectorRuntimeOptions {
   network?: ConnectorNetworkOptions;
   /** Opt-in admission and result feedback for every provider HTTP transport attempt. */
   providerHttpDispatch?: ProviderHttpDispatchOptions;
+  githubGitGrants?: readonly GitHubGitGrant[];
   /** Allow or block actions, proxies and Triggers by name. */
   actionPolicy?: ActionPolicyConfig;
   /** Services, or `*`, whose connections may carry their own OAuth client instead of the configured one. */
@@ -219,6 +221,7 @@ async function openRuntime(options: ConnectorRuntimeOptions): Promise<ConnectorR
       catalog,
       providerLoader: new ProviderLoader(executorModules),
       providerHttpDispatch: options.providerHttpDispatch,
+      githubGitGrants: options.githubGitGrants,
       runtimeDatabase: database,
       transitFiles,
       uploadTransitFile: createNodeTransitFileUpload({ transitFiles, tempDir }),

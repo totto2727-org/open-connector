@@ -5,6 +5,7 @@ import type { RuntimeLogger, TransitFileUpload } from "../core/types.ts";
 import type { IProviderLoader } from "../providers/provider-loader.ts";
 import type { RuntimeJwtVerifier } from "./api/runtime-jwt.ts";
 import type { ITransitFileService } from "./files/transit-file-store.ts";
+import type { GitHubGitGrant } from "./git/github-git-config.ts";
 import type { ISecretCodec } from "./secrets/secret-codec-core.ts";
 import type { RuntimeDatabase } from "./storage/runtime-database.ts";
 import type { Hono } from "hono";
@@ -30,6 +31,7 @@ export interface ConnectAppOptions {
   catalog: CatalogStore;
   providerLoader: IProviderLoader;
   providerHttpDispatch?: ProviderHttpDispatchOptions;
+  githubGitGrants?: readonly GitHubGitGrant[];
   runtimeDatabase: RuntimeDatabase;
   transitFiles: ITransitFileService;
   uploadTransitFile?: (request: Request) => Promise<TransitFileUpload>;
@@ -134,6 +136,7 @@ export async function createConnectApp(options: ConnectAppOptions): Promise<Conn
     }),
     app: new ConnectServer({
       providerHttpDispatch: options.providerHttpDispatch,
+      githubGitGrants: options.githubGitGrants,
       catalog: options.catalog,
       publicOrigin: options.publicOrigin,
       providerLoader: options.providerLoader,
